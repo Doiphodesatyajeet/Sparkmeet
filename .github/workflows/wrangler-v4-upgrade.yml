@@ -1,0 +1,35 @@
+name: Wrangler v4 Dependency Upgrade
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Upgrade Wrangler
+        working-directory: worker
+        run:  pm install --save-dev --save-exact wrangler@4.175.0
+      - name: Run tests
+        working-directory: worker
+        run:  pm test
+      - name: Dependency audit
+        working-directory: worker
+        run:  pm audit --audit-level=moderate
+      - name: Commit dependency upgrade
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add worker/package.json worker/package-lock.json
+          if git diff --cached --quiet; then echo 'No dependency changes'; exit 0; fi
+          git commit -m 'chore(worker): upgrade Wrangler to 4.175.0'
+          git push origin HEAD:main
