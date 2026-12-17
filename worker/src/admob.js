@@ -11,7 +11,7 @@ import {
 } from "./firestore.js";
 
 const DEFAULT_ADMOB_KEY_SERVER_URL =
-  "https://admob.gstatic.com/admob/reward/verifier-keys.json";
+  "https://www.gstatic.com/admob/reward/verifier-keys.json";
 
 let admobKeysCache = {
   keys: [],
