@@ -1,0 +1,33 @@
+name = "sparkmeet"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+FIREBASE_PROJECT_ID = "zivox-430e7"
+PACKAGE_NAME = "com.aistudio.sparkmeet.app"
+SUBSCRIPTION_PRODUCT_ID = "sparkmeet_premium"
+ADMOB_SSV_KEY_SERVER_URL = "https://www.gstatic.com/admob/reward/verifier-keys.json"
+
+[durable_objects]
+bindings = [
+ { name = "RATE_LIMITER", class_name = "RateLimiterDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RateLimiterDO"]
+
+[previews.vars]
+FIREBASE_PROJECT_ID = "sparkmeet-preview-isolated"
+PACKAGE_NAME = "com.example.sparkmeet.preview"
+SUBSCRIPTION_PRODUCT_ID = "sparkmeet_preview_only"
+ADMOB_SSV_KEY_SERVER_URL = "https://www.gstatic.com/admob/reward/verifier-keys.json"
+
+[[previews.durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiterDO"
+
+# Required Cloudflare Worker Secrets (never commit values):
+# GCP_CLIENT_EMAIL
+# GCP_PRIVATE_KEY

@@ -11,6 +11,7 @@
     "@cloudflare/kv-asset-handler": "0.3.4"
   },
   "devDependencies": {
-    "wrangler": "3.114.17"
+    "miniflare": "^4.0.0",
+    "wrangler": "^4.175.0"
   }
 }

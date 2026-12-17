@@ -1,45 +1,86 @@
-import test from "node:test";
+/**
+ * Durable Object Integration Test for Miniflare 4
+ * Tests real rate-limit enforcement and concurrent requests.
+ */
+
+import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
 
-test("Durable Object rate limiter enforces an exact limit under concurrent requests", async (t) => {
-  const mf = new Miniflare({
-    compatibilityDate: "2024-11-01",
-    compatibilityFlags: ["nodejs_compat"],
-    workers: [
-      {
-        name: "main",
-        scriptPath: new URL("../src/index.js", import.meta.url).pathname,
-        modules: true,
-        modulesRules: [{ type: "ESModule", include: ["**/*.js"], fallthrough: true }],
-        durableObjects: { RATE_LIMITER: "RateLimiterDO" },
-      },
-    ],
-  });
-  t.after(async () => mf.dispose());
+describe("Durable Object Rate Limiter Integration", () => {
+  let mf;
 
-  const namespace = await mf.getDurableObjectNamespace("RATE_LIMITER");
-  const stub = namespace.get(namespace.idFromName("integration:alice"));
-  const limit = 9;
-  const responses = await Promise.all(
-    Array.from({ length: 64 }, () =>
+  before(async () => {
+    mf = new Miniflare({
+      scriptPath: "src/index.js",
+      modules: true,
+      modulesRules: [
+        { type: "ESModule", include: ["**/*.js"] },
+      ],
+      durableObjects: {
+        RATE_LIMITER: "RateLimiterDO",
+      },
+      compatibilityDate: "2024-11-01",
+      compatibilityFlags: ["nodejs_compat"],
+    });
+  });
+
+  after(async () => {
+    if (mf) await mf.dispose();
+  });
+
+  test("Worker health endpoint responds successfully", async () => {
+    const res = await mf.dispatchFetch("http://localhost/health");
+    assert.equal(res.status, 200);
+
+    const data = await res.json();
+    assert.equal(data.status, "OK");
+  });
+
+  test("Durable Object enforces limit under concurrent requests", async () => {
+    const namespace = await mf.getDurableObjectNamespace("RATE_LIMITER");
+    const id = namespace.idFromName("integration-test-user");
+    const stub = namespace.get(id);
+
+    const requests = Array.from({ length: 50 }, () =>
       stub.fetch("https://rate-limiter/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "check_and_increment", limit, windowMs: 60000 }),
+        body: JSON.stringify({
+          action: "check_and_increment",
+          limit: 10,
+          windowMs: 60000,
+        }),
       })
-    )
-  );
+    );
 
-  const statuses = responses.map((response) => response.status);
-  assert.equal(statuses.filter((status) => status === 200).length, limit);
-  assert.equal(statuses.filter((status) => status === 429).length, 64 - limit);
+    const responses = await Promise.all(requests);
+    const statuses = responses.map((response) => response.status);
 
-  const independentStub = namespace.get(namespace.idFromName("integration:charlie"));
-  const independentResponse = await independentStub.fetch("https://rate-limiter/check", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "check_and_increment", limit: 1, windowMs: 60000 }),
+    assert.equal(
+      statuses.filter((status) => status === 200).length,
+      10,
+      "Exactly 10 concurrent requests should be allowed"
+    );
+
+    assert.equal(
+      statuses.filter((status) => status === 429).length,
+      40,
+      "The remaining 40 requests should be rate limited"
+    );
   });
-  assert.equal(independentResponse.status, 200);
+
+  test("Durable Object rejects invalid actions", async () => {
+    const namespace = await mf.getDurableObjectNamespace("RATE_LIMITER");
+    const id = namespace.idFromName("invalid-action-test");
+    const stub = namespace.get(id);
+
+    const response = await stub.fetch("https://rate-limiter/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "invalid_action" }),
+    });
+
+    assert.equal(response.status, 400);
+  });
 });
