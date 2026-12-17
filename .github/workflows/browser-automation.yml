@@ -31,11 +31,11 @@ jobs:
         with:
           node-version: 22
       - name: Install dependencies
-        run:  pm install
+        run: npm install
       - name: Install Chromium
-        run:  px playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium
       - name: Run browser smoke tests
-        run:  pm test
+        run: npm test
         env:
           CI: true
           SPARKMEET_WORKER_URL: https://sparkmeet.doiphodesatyajeet1.workers.dev
