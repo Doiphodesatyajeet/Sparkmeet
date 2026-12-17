@@ -18,13 +18,13 @@ jobs:
           node-version: 22
       - name: Upgrade Wrangler
         working-directory: worker
-        run:  pm install --save-dev --save-exact wrangler@4.175.0
+        run: npm install --save-dev --save-exact wrangler@4.175.0
       - name: Run tests
         working-directory: worker
-        run:  pm test
+        run: npm test
       - name: Dependency audit
         working-directory: worker
-        run:  pm audit --audit-level=moderate
+        run: npm audit --audit-level=moderate
       - name: Commit dependency upgrade
         run: |
           git config user.name 'github-actions[bot]'
