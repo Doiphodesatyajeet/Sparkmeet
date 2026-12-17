@@ -4,12 +4,17 @@ import { Miniflare } from "miniflare";
 
 test("Durable Object rate limiter enforces an exact limit under concurrent requests", async (t) => {
   const mf = new Miniflare({
-    scriptPath: new URL("../src/index.js", import.meta.url).pathname,
-    modules: true,
-    modulesRules: [{ type: "ESModule", include: ["**/*.js"], fallthrough: true }],
-    durableObjects: { RATE_LIMITER: "RateLimiterDO" },
     compatibilityDate: "2024-11-01",
     compatibilityFlags: ["nodejs_compat"],
+    workers: [
+      {
+        name: "main",
+        scriptPath: new URL("../src/index.js", import.meta.url).pathname,
+        modules: true,
+        modulesRules: [{ type: "ESModule", include: ["**/*.js"], fallthrough: true }],
+        durableObjects: { RATE_LIMITER: "RateLimiterDO" },
+      },
+    ],
   });
   t.after(async () => mf.dispose());
 
