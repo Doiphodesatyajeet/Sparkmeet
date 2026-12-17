@@ -7,11 +7,11 @@ compatibility_flags = ["nodejs_compat"]
 FIREBASE_PROJECT_ID = "zivox-430e7"
 PACKAGE_NAME = "com.aistudio.sparkmeet.app"
 SUBSCRIPTION_PRODUCT_ID = "sparkmeet_premium"
-ADMOB_SSV_KEY_SERVER_URL = "https://admob.gstatic.com/admob/reward/verifier-keys.json"
+ADMOB_SSV_KEY_SERVER_URL = "https://www.gstatic.com/admob/reward/verifier-keys.json"
 
 [durable_objects]
 bindings = [
-  { name = "RATE_LIMITER", class_name = "RateLimiterDO" }
+ { name = "RATE_LIMITER", class_name = "RateLimiterDO" }
 ]
 
 [[migrations]]
