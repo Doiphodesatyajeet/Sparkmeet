@@ -1,0 +1,8 @@
+{
+  "name": "sparkmeet-browser-automation",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Playwright Chromium smoke checks for the SparkMeet Cloudflare Worker",
+  "scripts": {"test": "playwright test", "test:headed": "playwright test --headed", "test:report": "playwright show-report"},
+  "devDependencies": {"@playwright/test": "1.56.1"}
+}

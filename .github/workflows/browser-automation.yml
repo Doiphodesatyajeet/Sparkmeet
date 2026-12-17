@@ -1,0 +1,49 @@
+name: SparkMeet Browser Smoke Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "automation/browser-smoke-tests"]
+    paths:
+      - "automation/**"
+      - "worker/src/**"
+      - ".github/workflows/browser-automation.yml"
+  pull_request:
+    paths:
+      - "automation/**"
+      - "worker/src/**"
+      - ".github/workflows/browser-automation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  browser-smoke:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: automation
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run browser smoke tests
+        run: npm test
+        env:
+          CI: true
+          SPARKMEET_WORKER_URL: https://sparkmeet.doiphodesatyajeet1.workers.dev
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sparkmeet-playwright-report
+          path: automation/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
