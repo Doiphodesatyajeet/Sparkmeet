@@ -470,4 +470,34 @@ class CloudflareWorkerSubscriptionVerifierTest {
         assertEquals(2, okEntitlementUpdates)
         assertTrue(okRawGateway.acknowledgedTokens.isEmpty())
     }
+
+    @Test
+    fun missingOrBlankStatus_failsClosed() = runBlocking {
+        val fixedNow = 1_765_000_000_000L
+        val futureExpiry = fixedNow + 30L * 86_400_000L
+
+        val responses = listOf(
+            """{"success":true,"productId":"sparkmeet_premium","subscriptionType":"MATANG_PREMIUM","expiryTime":$futureExpiry}""",
+            """{"success":true,"status":"","productId":"sparkmeet_premium","subscriptionType":"MATANG_PREMIUM","expiryTime":$futureExpiry}"""
+        )
+
+        responses.forEachIndexed { index, response ->
+            val client = buildMockClient { req, _ ->
+                jsonResponse(req, 200, response)
+            }
+            val verifier = CloudflareWorkerSubscriptionVerifier(
+                workerBaseUrl = TEST_WORKER_URL,
+                httpClient = client,
+                idTokenProvider = FirebaseIdTokenProvider { "valid_jwt" },
+                nowProvider = { fixedNow }
+            )
+            val token = "tok_missing_status_$index"
+            val result = verifier.verifyAndActivatePurchase(token, TEST_PACKAGE)
+
+            assertTrue(result.isSuccess)
+            assertFalse(result.getOrNull()?.isActive ?: true)
+            assertFalse(verifier.isAcknowledgedByServer(token))
+        }
+    }
+
 }

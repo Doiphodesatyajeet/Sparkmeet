@@ -11,6 +11,7 @@ import {
   sendFcmNotification,
 } from "./firestore.js";
 import { enforceDistributedRateLimit } from "./rateLimiter.js";
+import { hasActivePremiumEntitlement } from "./premiumEntitlement.js";
 
 const FREE_DAILY_SWIPE_LIMIT = 50;
 
@@ -57,7 +58,7 @@ export async function handlePerformSwipeAction(env, authUser, body) {
   let dailySwipes = isDifferentDay ? 0 : (usageData.dailySwipesCount || 0);
   let dailyLikes = isDifferentDay ? 0 : (usageData.dailyLikesCount || 0);
   let bonusSwipes = usageData.bonusSwipesCount || 0;
-  const isPremium = Boolean(callerData.isPremium || callerData.subscriptionStatus === "active");
+  const isPremium = await hasActivePremiumEntitlement(env, callerUid, callerData, tx, now);
   const isBoostActive = Boolean(callerData.boostEndTime && callerData.boostEndTime > now);
 
   // 3. Enforce swipe quota for non-premium users
