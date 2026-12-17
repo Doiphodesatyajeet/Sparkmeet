@@ -1,0 +1,6 @@
+{
+  "name": "Matang Connect",
+  "description": "आपला समाज, आपली ओळख — Community Social Networking App",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

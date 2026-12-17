@@ -1,0 +1,116 @@
+{
+  "project_info": {
+    "project_number": "924843066042",
+    "project_id": "zivox-430e7",
+    "storage_bucket": "zivox-430e7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:924843066042:android:083c6a21765f4b93f4b883",
+        "android_client_info": {
+          "package_name": "com.aistudio.desiflix.vkmpr"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "924843066042-0sl3dnac2navao7gc61rro4g4a72g0cs.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.desiflix.vkmpr",
+            "certificate_hash": "b76bafeede24cd5bc6e2e2d3b55ce4d41750c22f"
+          }
+        },
+        {
+          "client_id": "924843066042-5h12rddbikrc89dat2o4n4ls4aumou0s.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.desiflix.vkmpr",
+            "certificate_hash": "c02fed44d945bfc8208fbda1bd1e3b93b8916824"
+          }
+        },
+        {
+          "client_id": "924843066042-adin1mp5hk2hlrqifpdfa4utaq861ogv.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.desiflix.vkmpr",
+            "certificate_hash": "dab7944f80d04df5debbdf74ce503b6480a442f2"
+          }
+        },
+        {
+          "client_id": "924843066042-b4oh0oe9ao07unjdk17510p8fohq435u.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.desiflix.vkmpr",
+            "certificate_hash": "445f3082d42267a5805d718c84059ba3bfe45d39"
+          }
+        },
+        {
+          "client_id": "924843066042-t57qk1jetmi53v25vameobeino3tbqca.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBA4PNXlUlfXGGdjnriFTCM06dWZskc6HE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "924843066042-t57qk1jetmi53v25vameobeino3tbqca.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:924843066042:android:7e6e1e571d6980ccf4b883",
+        "android_client_info": {
+          "package_name": "com.aistudio.sparkmeet.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "924843066042-7os1ptvu39hohp46lluk1q7l61m3drij.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.sparkmeet.app",
+            "certificate_hash": "895e07e2e8d0033a3049afd82f7a7768c3bb6bd9"
+          }
+        },
+        {
+          "client_id": "924843066042-bt5vbt9ac7sfbgjg1oed3c8vi9jrvrul.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.sparkmeet.app",
+            "certificate_hash": "db73df6e5b5a0695a410f917627b02eec9089a15"
+          }
+        },
+        {
+          "client_id": "924843066042-t57qk1jetmi53v25vameobeino3tbqca.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBA4PNXlUlfXGGdjnriFTCM06dWZskc6HE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "924843066042-t57qk1jetmi53v25vameobeino3tbqca.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

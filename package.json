@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@google-cloud/vision": "^6.0.0",
+    "cloudinary": "^2.11.0"
+  }
+}

@@ -1,0 +1,69 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null && request.auth.uid != '';
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isImage() {
+      return request.resource != null &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('image/.*');
+    }
+
+    function isUnderMaxSize(maxMegabytes) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size < maxMegabytes * 1024 * 1024;
+    }
+
+    function isCanonicalConversationId(conversationId) {
+      return conversationId.matches('^[A-Za-z0-9]+_[A-Za-z0-9]+$') &&
+        conversationId.split('_').size() == 2 &&
+        conversationId.split('_')[0] < conversationId.split('_')[1];
+    }
+
+    function isConversationMember(conversationId, memberUid) {
+      return isCanonicalConversationId(conversationId) && (
+        memberUid == conversationId.split('_')[0] ||
+        memberUid == conversationId.split('_')[1]
+      );
+    }
+
+    function isCanonicalConversationParticipant(conversationId) {
+      return isAuthenticated() && isConversationMember(conversationId, request.auth.uid);
+    }
+
+    match /users/{userId}/photos/{photoId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOwner(userId) && isImage() && isUnderMaxSize(10);
+      allow delete: if isOwner(userId);
+    }
+
+    match /profile_photos/{userId}/{photoId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOwner(userId) && isImage() && isUnderMaxSize(10);
+      allow delete: if isOwner(userId);
+    }
+
+    match /conversations/{conversationId}/{userId}/{fileName} {
+      allow read: if isCanonicalConversationParticipant(conversationId) &&
+        isConversationMember(conversationId, userId);
+      allow create, update: if isCanonicalConversationParticipant(conversationId) &&
+        isOwner(userId) &&
+        isImage() &&
+        isUnderMaxSize(15);
+      allow delete: if isCanonicalConversationParticipant(conversationId) &&
+        isOwner(userId);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,530 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null && request.auth.uid != '';
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.get('admin', false) == true ||
+        request.auth.token.get('role', '') == 'admin'
+      );
+    }
+
+    function isActiveUser(userId) {
+      return userId is string &&
+        userId != '' &&
+        exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.get('isBanned', false) == false &&
+        get(/databases/$(database)/documents/users/$(userId)).data.get('isSuspended', false) == false;
+    }
+
+    function canonicalPairId(uid1, uid2) {
+      return uid1 < uid2 ? (uid1 + '_' + uid2) : (uid2 + '_' + uid1);
+    }
+
+    function isValidTwoParticipants(participants) {
+      return participants is list &&
+        participants.size() == 2 &&
+        participants[0] is string &&
+        participants[1] is string &&
+        participants[0] != '' &&
+        participants[1] != '' &&
+        participants[0] != participants[1];
+    }
+
+    function hasUserBlocked(blockerUid, targetUid) {
+      return blockerUid is string &&
+        targetUid is string &&
+        blockerUid != '' &&
+        targetUid != '' &&
+        (
+          exists(/databases/$(database)/documents/blocks/$(blockerUid + '_' + targetUid)) ||
+          exists(/databases/$(database)/documents/users/$(blockerUid)/hiddenUsers/$(targetUid))
+        );
+    }
+
+    function isBlockedPair(uid1, uid2) {
+      return hasUserBlocked(uid1, uid2) || hasUserBlocked(uid2, uid1);
+    }
+
+    function isValidHttpsOrEmptyUrl(url) {
+      return url is string &&
+        url.size() <= 2048 &&
+        (url == '' || url.matches('^https://.+'));
+    }
+
+    function hasSensitiveUserFields(data) {
+      return data.keys().hasAny([
+        'email',
+        'birthDate',
+        'birthday',
+        'dateOfBirth',
+        'fcmToken',
+        'fcmTokens',
+        'pushToken',
+        'deviceToken',
+        'phoneNumber',
+        'phone',
+        'privateDetails',
+        'latitude',
+        'longitude',
+        'purchaseToken',
+        'premiumExpiryDate',
+        'coins'
+      ]);
+    }
+
+    function hasPrivilegedUserMutation(newData, oldData) {
+      return newData.diff(oldData).affectedKeys().hasAny([
+        'role',
+        'isAdmin',
+        'isVerified',
+        'verificationStatus',
+        'isBanned',
+        'isSuspended',
+        'suspensionEndTimestamp',
+        'bannedReason',
+        'isPremium',
+        'premiumStatus',
+        'premiumType'
+      ]);
+    }
+
+    function isAllowedPrivateUserKeys(data) {
+      return data.keys().hasOnly([
+        'userId',
+        'email',
+        'birthDate',
+        'birthday',
+        'dateOfBirth',
+        'fcmToken',
+        'fcmTokens',
+        'fcmTokenUpdatedAt',
+        'fcmTokenInvalidAt',
+        'latitude',
+        'longitude',
+        'coins',
+        'premiumExpiryDate',
+        'updatedAt'
+      ]);
+    }
+
+    function hasPrivateEntitlementFields(keysList) {
+      return keysList.hasAny([
+        'coins',
+        'premiumExpiryDate',
+        'purchaseToken',
+        'isPremium',
+        'premiumStatus',
+        'premiumType'
+      ]);
+    }
+
+    function hasActivePremium(userId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(userId)) &&
+        (
+          get(/databases/$(database)/documents/users/$(userId)).data.get('isPremium', false) == true ||
+          get(/databases/$(database)/documents/users/$(userId)).data.get('premiumStatus', false) == true
+        ) &&
+        exists(/databases/$(database)/documents/users/$(userId)/private/details) &&
+        (
+          get(/databases/$(database)/documents/users/$(userId)/private/details).data.get('premiumExpiryDate', 0) is int ||
+          get(/databases/$(database)/documents/users/$(userId)/private/details).data.get('premiumExpiryDate', 0) is float
+        ) &&
+        get(/databases/$(database)/documents/users/$(userId)/private/details).data.get('premiumExpiryDate', 0) > request.time.toMillis();
+    }
+
+    // =========================================================================
+    // 1. User Profiles & Private Details
+    // =========================================================================
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isOwner(userId) &&
+        !hasSensitiveUserFields(request.resource.data) &&
+        request.resource.data.get('userId', userId) == userId &&
+        request.resource.data.get('uid', userId) == userId &&
+        request.resource.data.get('role', 'user') == 'user' &&
+        request.resource.data.get('isAdmin', false) == false &&
+        request.resource.data.get('isVerified', false) == false &&
+        request.resource.data.get('isBanned', false) == false &&
+        request.resource.data.get('isSuspended', false) == false &&
+        request.resource.data.get('isPremium', false) == false &&
+        (!('photoUrl' in request.resource.data) || isValidHttpsOrEmptyUrl(request.resource.data.photoUrl));
+
+      allow update: if isOwner(userId) &&
+        !hasSensitiveUserFields(request.resource.data) &&
+        !hasPrivilegedUserMutation(request.resource.data, resource.data) &&
+        request.resource.data.get('userId', userId) == userId &&
+        request.resource.data.get('uid', userId) == userId &&
+        (!('photoUrl' in request.resource.data) || isValidHttpsOrEmptyUrl(request.resource.data.photoUrl));
+
+      allow delete: if isOwner(userId) || isAdmin();
+
+      match /private/{docId} {
+        allow read: if docId == 'details' && (isOwner(userId) || isAdmin());
+        allow create: if docId == 'details' &&
+          isOwner(userId) &&
+          isAllowedPrivateUserKeys(request.resource.data) &&
+          !hasPrivateEntitlementFields(request.resource.data.keys());
+        allow update: if docId == 'details' &&
+          isOwner(userId) &&
+          isAllowedPrivateUserKeys(request.resource.data) &&
+          !hasPrivateEntitlementFields(request.resource.data.diff(resource.data).affectedKeys());
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /hiddenUsers/{targetUid} {
+        allow read, write: if isOwner(userId) && targetUid != userId;
+      }
+
+      match /subscriptions/{subId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow write: if false;
+      }
+
+      match /profile_visitors/{visitorId} {
+        allow read: if (isOwner(userId) && hasActivePremium(userId)) || isAdmin();
+
+        allow create, update: if isOwner(visitorId) &&
+          visitorId != userId &&
+          isActiveUser(visitorId) &&
+          isActiveUser(userId) &&
+          !isBlockedPair(visitorId, userId) &&
+          request.resource.data.keys().hasOnly([
+            'visitorId',
+            'targetUserId',
+            'visitorName',
+            'visitorUsername',
+            'visitorPhotoUrl',
+            'visitedAt',
+            'updatedAt'
+          ]) &&
+          !hasSensitiveUserFields(request.resource.data) &&
+          request.resource.data.get('visitorId', '') == visitorId &&
+          request.resource.data.get('targetUserId', '') == userId &&
+          request.resource.data.get('visitorName', '') is string &&
+          request.resource.data.get('visitorName', '').size() > 0 &&
+          request.resource.data.get('visitorName', '').size() <= 120 &&
+          request.resource.data.get('visitorUsername', '') is string &&
+          request.resource.data.get('visitorUsername', '').size() <= 64 &&
+          isValidHttpsOrEmptyUrl(request.resource.data.get('visitorPhotoUrl', '')) &&
+          (
+            request.resource.data.get('visitedAt', 0) is int ||
+            request.resource.data.get('visitedAt', 0) is float
+          ) &&
+          request.resource.data.get('visitedAt', 0) > 0;
+
+        allow delete: if isOwner(userId) || isOwner(visitorId) || isAdmin();
+      }
+
+      match /profile_likes/{likerId} {
+        allow read: if (isOwner(userId) && hasActivePremium(userId)) || isAdmin();
+
+        allow create, update: if isOwner(likerId) &&
+          likerId != userId &&
+          isActiveUser(likerId) &&
+          isActiveUser(userId) &&
+          !isBlockedPair(likerId, userId) &&
+          request.resource.data.keys().hasOnly([
+            'likerId',
+            'targetUserId',
+            'likerName',
+            'likerUsername',
+            'likerPhotoUrl',
+            'likerCity',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          !hasSensitiveUserFields(request.resource.data) &&
+          request.resource.data.get('likerId', '') == likerId &&
+          request.resource.data.get('targetUserId', '') == userId &&
+          request.resource.data.get('likerName', '') is string &&
+          request.resource.data.get('likerName', '').size() > 0 &&
+          request.resource.data.get('likerName', '').size() <= 120 &&
+          request.resource.data.get('likerUsername', '') is string &&
+          request.resource.data.get('likerUsername', '').size() <= 64 &&
+          request.resource.data.get('likerCity', '') is string &&
+          request.resource.data.get('likerCity', '').size() <= 120 &&
+          isValidHttpsOrEmptyUrl(request.resource.data.get('likerPhotoUrl', '')) &&
+          (
+            request.resource.data.get('createdAt', 0) is int ||
+            request.resource.data.get('createdAt', 0) is float
+          ) &&
+          request.resource.data.get('createdAt', 0) > 0;
+
+        allow delete: if isOwner(userId) || isOwner(likerId) || isAdmin();
+      }
+
+      match /sent_profile_likes/{targetUid} {
+        allow read: if isOwner(userId) || isAdmin();
+
+        allow create, update: if isOwner(userId) &&
+          userId != targetUid &&
+          isActiveUser(userId) &&
+          isActiveUser(targetUid) &&
+          !isBlockedPair(userId, targetUid) &&
+          request.resource.data.keys().hasOnly([
+            'likerId',
+            'targetUserId',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          request.resource.data.get('likerId', '') == userId &&
+          request.resource.data.get('targetUserId', '') == targetUid &&
+          (
+            request.resource.data.get('createdAt', 0) is int ||
+            request.resource.data.get('createdAt', 0) is float
+          ) &&
+          request.resource.data.get('createdAt', 0) > 0;
+
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    // =========================================================================
+    // 2. Social Posts, Likes & Comments
+    // =========================================================================
+    match /posts/{postId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated() &&
+        isActiveUser(request.auth.uid) &&
+        request.resource.data.get('authorId', '') == request.auth.uid &&
+        request.resource.data.get('caption', '') is string &&
+        request.resource.data.get('caption', '').size() <= 2000 &&
+        isValidHttpsOrEmptyUrl(request.resource.data.get('imageUrl', '')) &&
+        request.resource.data.get('likesCount', 0) == 0 &&
+        request.resource.data.get('commentsCount', 0) == 0;
+
+      allow update: if isAuthenticated() && (
+        (
+          resource.data.get('authorId', '') == request.auth.uid &&
+          request.resource.data.get('authorId', '') == resource.data.get('authorId', '')
+        ) ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'updatedAt'])
+      );
+
+      allow delete: if isAuthenticated() &&
+        (resource.data.get('authorId', '') == request.auth.uid || isAdmin());
+
+      match /likes/{userId} {
+        allow read: if isAuthenticated();
+        allow create, update: if isOwner(userId);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /comments/{commentId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() &&
+          request.resource.data.get('authorId', '') == request.auth.uid &&
+          request.resource.data.get('text', '') is string &&
+          request.resource.data.get('text', '').size() > 0 &&
+          request.resource.data.get('text', '').size() <= 1000;
+        allow delete: if isAuthenticated() &&
+          (resource.data.get('authorId', '') == request.auth.uid || isAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 3. Friend Requests & Connections (plus Legacy Matches Compatibility)
+    // =========================================================================
+    match /friend_requests/{requestId} {
+      allow read: if isAuthenticated() && (
+        resource == null ||
+        resource.data.get('senderId', '') == request.auth.uid ||
+        resource.data.get('receiverId', '') == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('senderId', '') == request.auth.uid &&
+        request.resource.data.get('receiverId', '') is string &&
+        request.resource.data.get('receiverId', '') != '' &&
+        request.resource.data.get('receiverId', '') != request.auth.uid &&
+        request.resource.data.get('status', 'pending') == 'pending' &&
+        !isBlockedPair(request.auth.uid, request.resource.data.receiverId);
+
+      allow update: if isAuthenticated() && resource != null && (
+        (
+          resource.data.get('receiverId', '') == request.auth.uid &&
+          request.resource.data.get('status', '') in ['accepted', 'declined']
+        ) ||
+        (
+          resource.data.get('senderId', '') == request.auth.uid &&
+          request.resource.data.get('status', '') in ['cancelled', 'pending']
+        )
+      );
+
+      allow delete: if isAuthenticated() && (
+        resource == null ||
+        resource.data.get('senderId', '') == request.auth.uid ||
+        resource.data.get('receiverId', '') == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    match /connections/{connectionId} {
+      allow read: if isAuthenticated() && (
+        resource == null ||
+        request.auth.uid in resource.data.get('users', []) ||
+        isAdmin()
+      );
+
+      allow create: if isAuthenticated() &&
+        isValidTwoParticipants(request.resource.data.get('users', [])) &&
+        request.auth.uid in request.resource.data.users &&
+        connectionId == canonicalPairId(request.resource.data.users[0], request.resource.data.users[1]) &&
+        !isBlockedPair(request.resource.data.users[0], request.resource.data.users[1]);
+
+      allow update: if isAuthenticated() &&
+        resource != null &&
+        request.auth.uid in resource.data.get('users', []) &&
+        request.resource.data.get('users', []) == resource.data.get('users', []);
+
+      allow delete: if isAuthenticated() &&
+        resource != null &&
+        (request.auth.uid in resource.data.get('users', []) || isAdmin());
+    }
+
+    match /matches/{matchId} {
+      allow read: if isAuthenticated() && (
+        resource == null ||
+        request.auth.uid in resource.data.get('participantIds', []) ||
+        request.auth.uid in resource.data.get('userIds', []) ||
+        isAdmin()
+      );
+      allow delete: if isAuthenticated() &&
+        resource != null &&
+        (request.auth.uid in resource.data.get('participantIds', []) || isAdmin());
+      allow create, update: if false;
+    }
+
+    // =========================================================================
+    // 4. Conversations & Real-Time Messages
+    // =========================================================================
+    match /conversations/{conversationId} {
+      function convParticipants() {
+        return get(/databases/$(database)/documents/conversations/$(conversationId)).data.get('participantIds', []);
+      }
+
+      allow read: if isAuthenticated() && (
+        (resource != null && (
+          request.auth.uid in resource.data.get('participantIds', []) ||
+          request.auth.uid in resource.data.get('participants', [])
+        )) ||
+        (resource == null && (
+          conversationId.matches('^' + request.auth.uid + '_[^_]+$') ||
+          conversationId.matches('^[^_]+_' + request.auth.uid + '$')
+        )) ||
+        isAdmin()
+      );
+
+      allow create: if isAuthenticated() &&
+        isValidTwoParticipants(request.resource.data.get('participantIds', [])) &&
+        request.auth.uid in request.resource.data.participantIds &&
+        conversationId == canonicalPairId(request.resource.data.participantIds[0], request.resource.data.participantIds[1]) &&
+        !isBlockedPair(request.resource.data.participantIds[0], request.resource.data.participantIds[1]) &&
+        isActiveUser(request.resource.data.participantIds[0]) &&
+        isActiveUser(request.resource.data.participantIds[1]);
+
+      allow update: if isAuthenticated() &&
+        resource != null &&
+        request.auth.uid in resource.data.get('participantIds', []) &&
+        isValidTwoParticipants(resource.data.get('participantIds', [])) &&
+        !isBlockedPair(resource.data.participantIds[0], resource.data.participantIds[1]) &&
+        request.resource.data.get('participantIds', []) == resource.data.get('participantIds', []);
+
+      allow delete: if isAuthenticated() &&
+        resource != null &&
+        (request.auth.uid in resource.data.get('participantIds', []) || isAdmin());
+
+      match /messages/{messageId} {
+        allow read: if isAuthenticated() && (
+          request.auth.uid in convParticipants() ||
+          isAdmin()
+        );
+
+        allow create: if isAuthenticated() &&
+          request.auth.uid in convParticipants() &&
+          request.resource.data.get('senderId', '') == request.auth.uid &&
+          request.resource.data.get('receiverId', '') in convParticipants() &&
+          request.resource.data.get('receiverId', '') != request.auth.uid &&
+          !isBlockedPair(convParticipants()[0], convParticipants()[1]) &&
+          (!('mediaUrl' in request.resource.data) || request.resource.data.mediaUrl == null || isValidHttpsOrEmptyUrl(request.resource.data.mediaUrl));
+
+        allow update: if isAuthenticated() &&
+          resource != null &&
+          request.auth.uid in convParticipants() &&
+          (
+            resource.data.get('receiverId', '') == request.auth.uid ||
+            resource.data.get('senderId', '') == request.auth.uid ||
+            isAdmin()
+          );
+
+        allow delete: if isAuthenticated() &&
+          resource != null &&
+          (resource.data.get('senderId', '') == request.auth.uid || isAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 5. Notifications, Blocks & Safety Reports
+    // =========================================================================
+    match /notifications/{userId}/items/{notifId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('actorId', '') == request.auth.uid &&
+        request.resource.data.get('userId', '') == userId;
+      allow update: if isOwner(userId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt']);
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow read, update, delete: if isAuthenticated() &&
+        resource != null &&
+        (resource.data.get('userId', '') == request.auth.uid || isAdmin());
+      allow create: if false;
+    }
+
+    match /blocks/{blockId} {
+      allow read: if isAuthenticated() && (
+        resource == null ||
+        resource.data.get('blockerId', '') == request.auth.uid ||
+        resource.data.get('blockedUserId', '') == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('blockerId', '') == request.auth.uid &&
+        request.resource.data.get('blockedUserId', '') is string &&
+        request.resource.data.get('blockedUserId', '') != '' &&
+        request.resource.data.get('blockedUserId', '') != request.auth.uid &&
+        blockId == request.auth.uid + '_' + request.resource.data.blockedUserId;
+      allow delete: if isAuthenticated() &&
+        (resource == null || resource.data.get('blockerId', '') == request.auth.uid || isAdmin());
+      allow update: if false;
+    }
+
+    match /reports/{reportId} {
+      allow create: if isAuthenticated() &&
+        request.resource.data.get('reporterId', '') == request.auth.uid &&
+        request.resource.data.get('reason', '') is string &&
+        request.resource.data.get('reason', '').size() > 0 &&
+        request.resource.data.get('reason', '').size() <= 500;
+      allow read, update, delete: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

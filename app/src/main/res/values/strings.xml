@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Matang Connect</string>
+    <string name="dev_notice_default_title">We\'re Making Matang Connect Better!</string>
+    <string name="dev_notice_default_message">We\'re working on improvements to give you a better experience. Thank you for being with us!</string>
+    <string name="dev_notice_dismiss_cd">Dismiss development notice</string>
+    <string name="dev_notice_icon_cd">Development notice</string>
+
+    <string name="tagline_social">आपला समाज, आपली ओळख</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_discover">Discover</string>
+    <string name="tab_connections">Friends</string>
+    <string name="tab_messages">Messages</string>
+    <string name="tab_profile">Profile</string>
+    <string name="chat_status_online">Online</string>
+    <string name="chat_status_offline">Offline</string>
+    <string name="chat_status_typing">Typing...</string>
+    <string name="edit_profile_app_brand">Matang Connect</string>
+    <string name="matang_samaj_community_label">Matang Samaj Community</string>
+</resources>

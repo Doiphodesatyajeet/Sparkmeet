@@ -1,0 +1,48 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "friend_access": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$viewerUid": {
+          ".read": "auth != null && (auth.uid === $uid || auth.uid === $viewerUid)",
+          ".write": "auth != null && $uid !== $viewerUid && ((auth.uid === $uid && newData.isBoolean() && newData.val() === true) || ((auth.uid === $uid || auth.uid === $viewerUid) && !newData.exists()))"
+        }
+      }
+    },
+    "status": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || (root.child('friend_access').child($uid).child(auth.uid).val() === true && root.child('friend_access').child(auth.uid).child($uid).val() === true))",
+        ".write": "auth != null && auth.uid === $uid && newData.exists()",
+        ".validate": "newData.hasChildren(['isOnline', 'online', 'lastSeen']) && newData.child('isOnline').isBoolean() && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber()",
+        "isOnline": {
+          ".validate": "newData.isBoolean()"
+        },
+        "online": {
+          ".validate": "newData.isBoolean()"
+        },
+        "lastSeen": {
+          ".validate": "newData.isNumber()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "typing": {
+      "$conversationId": {
+        "$uid": {
+          ".read": "auth != null && $conversationId.matches(/^[A-Za-z0-9-]+_[A-Za-z0-9-]+$/) && $conversationId !== (auth.uid + '_' + auth.uid) && ($conversationId.beginsWith(auth.uid + '_') || $conversationId.endsWith('_' + auth.uid)) && ($conversationId.beginsWith($uid + '_') || $conversationId.endsWith('_' + $uid)) && (auth.uid === $uid || (root.child('friend_access').child($uid).child(auth.uid).val() === true && root.child('friend_access').child(auth.uid).child($uid).val() === true))",
+          ".write": "auth != null && auth.uid === $uid && $conversationId.matches(/^[A-Za-z0-9-]+_[A-Za-z0-9-]+$/) && $conversationId !== (auth.uid + '_' + auth.uid) && ($conversationId.beginsWith(auth.uid + '_') || $conversationId.endsWith('_' + auth.uid)) && (!newData.exists() || ((newData.isBoolean() || (newData.hasChild('isTyping') && newData.child('isTyping').isBoolean())) && (($conversationId.beginsWith(auth.uid + '_') && root.child('friend_access').child($uid).child($conversationId.replace(auth.uid + '_', '')).val() === true && root.child('friend_access').child($conversationId.replace(auth.uid + '_', '')).child($uid).val() === true) || ($conversationId.endsWith('_' + auth.uid) && root.child('friend_access').child($uid).child($conversationId.replace('_' + auth.uid, '')).val() === true && root.child('friend_access').child($conversationId.replace('_' + auth.uid, '')).child($uid).val() === true))))"
+        }
+      }
+    },
+    "calls": {
+      "$callId": {
+        ".read": "auth != null && data.exists() && (data.child('callerId').val() === auth.uid || data.child('receiverId').val() === auth.uid)",
+        ".write": "auth != null && newData.exists() && ((!data.exists() && newData.child('callerId').isString() && newData.child('receiverId').isString() && newData.child('callerId').val() !== '' && newData.child('receiverId').val() !== '' && newData.child('callerId').val() !== newData.child('receiverId').val() && newData.child('callerId').val() === auth.uid) || (data.exists() && (data.child('callerId').val() === auth.uid || data.child('receiverId').val() === auth.uid) && newData.child('callerId').val() === data.child('callerId').val() && newData.child('receiverId').val() === data.child('receiverId').val()))"
+      }
+    }
+  }
+}

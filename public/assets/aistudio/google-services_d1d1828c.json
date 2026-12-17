@@ -1,0 +1,64 @@
+{
+  "project_info": {
+    "project_number": "395713650725",
+    "firebase_url": "https://silken-order-427317-i5-default-rtdb.firebaseio.com",
+    "project_id": "silken-order-427317-i5",
+    "storage_bucket": "silken-order-427317-i5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:395713650725:android:ca2de0ba0c292c0defdfcc",
+        "android_client_info": {
+          "package_name": "com.aistudio.sparkmeet.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "395713650725-79bangn9v3dtk4skmn621h177qkrmadi.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.sparkmeet.app",
+            "certificate_hash": "6e79e0bf8cc4c7bb98015dcb974ebf194b5d428b"
+          }
+        },
+        {
+          "client_id": "395713650725-i1igumf2h2800857kalm8s8ca8b8557d.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.sparkmeet.app",
+            "certificate_hash": "0865165d5d2d9b112edd14af538362c36de9ae5f"
+          }
+        },
+        {
+          "client_id": "395713650725-n1b00hbar09ei49jjbsjgithk4g95gu9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.sparkmeet.app",
+            "certificate_hash": "0473af7f7d19c3925b5d25416ca810e0be74368d"
+          }
+        },
+        {
+          "client_id": "395713650725-orkmkvo30hmcksvjeo95ulhg3nm01i8d.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyByNOwsAsKaXozq2vi01a_GCnzT2OeXcqo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "395713650725-orkmkvo30hmcksvjeo95ulhg3nm01i8d.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
