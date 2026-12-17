@@ -29,10 +29,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache:  pm
+          cache: npm
           cache-dependency-path: worker/package-lock.json
       - name: Install dependencies
-        run:  pm ci
+        run: npm ci
       - name: Report dependency audit findings
         run: |
           npm audit --json > npm-audit.json || true
@@ -46,4 +46,4 @@ jobs:
             }
           '
       - name: Run tests
-        run:  pm test
+        run: npm test
