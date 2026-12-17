@@ -278,7 +278,7 @@ class CloudflareWorkerSubscriptionVerifier(
         val acknowledgementState = json.optString("acknowledgementState", "")
 
         val now = nowProvider()
-        val isEntitledStatus = status.isBlank() || status.equals("active", ignoreCase = true)
+        val isEntitledStatus = status.equals("active", ignoreCase = true)
         val active = success && isEntitledStatus && expiryTime > now
 
         return if (active) {

@@ -11,6 +11,7 @@ import {
   sendFcmNotification,
 } from "./firestore.js";
 import { enforceDistributedRateLimit } from "./rateLimiter.js";
+import { hasActivePremiumEntitlement } from "./premiumEntitlement.js";
 
 const FREE_DAILY_MESSAGE_LIMIT = 20;
 
@@ -125,7 +126,7 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
 
   let dailyMessages = isDifferentDay ? 0 : (usageData.dailyMessagesSentCount || 0);
   let bonusMessages = usageData.bonusMessagesCount || 0;
-  const isPremium = Boolean(callerData.isPremium || callerData.subscriptionStatus === "active");
+  const isPremium = await hasActivePremiumEntitlement(env, callerUid, callerData, tx, now);
 
   if (!isPremium) {
     if (bonusMessages > 0) {
