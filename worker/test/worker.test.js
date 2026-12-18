@@ -2135,4 +2135,139 @@ describe("Cloudflare Worker Backend Tests", () => {
 
     _setCustomRateLimiterForTesting(null);
   });
+
+// PREMIUM_EXPIRY_API_INTEGRATION_TESTS
+test("Premium expiry API integration: swipe and chat quotas", async () => {
+  const now = Date.now();
+
+  const seedUser = (uid, expiry, usage) => {
+    mockDb.set(`users/${uid}`, {
+      userId: uid,
+      name: uid,
+      isBanned: false,
+      isSuspended: false,
+      isPremium: true,
+    });
+    mockDb.set(`users/${uid}/private/details`, {
+      premiumExpiryDate: expiry,
+    });
+    mockDb.set(`users/${uid}/usage/current`, {
+      ...usage,
+      bonusSwipesCount: 0,
+      bonusMessagesCount: 0,
+      lastResetTimestamp: now,
+    });
+  };
+
+  const tokenFor = async (uid) => createSignedMockJwt({
+    iss: "https://securetoken.google.com/zivox-430e7",
+    aud: "zivox-430e7",
+    sub: uid,
+    exp: Math.floor(now / 1000) + 3600,
+  });
+
+  const post = async (path, token, body) => worker.fetch(
+    new Request(`http://localhost${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }),
+    mockEnv
+  );
+
+  // 1. Active Premium: 50 existing swipes must not block another swipe.
+  const activeSwipeUid = "premium_swipe_active";
+  seedUser(activeSwipeUid, now + 86400000, {
+    dailySwipesCount: 50,
+    dailyLikesCount: 0,
+  });
+  mockDb.set("users/swipe_active_target", {
+    userId: "swipe_active_target",
+    name: "Swipe Target",
+    isBanned: false,
+  });
+
+  const activeSwipeRes = await post(
+    "/api/v1/performSwipeAction",
+    await tokenFor(activeSwipeUid),
+    { targetUserId: "swipe_active_target", action: "PASS" }
+  );
+  const activeSwipeData = await activeSwipeRes.json();
+  if (activeSwipeRes.status !== 200) console.log("ACTIVE SWIPE AUTH ERROR:", activeSwipeData);
+  assert.equal(activeSwipeRes.status, 200);
+  assert.equal(activeSwipeData.success, true);
+  assert.equal(activeSwipeData.dailySwipesCount, 50);
+
+  // 2. Expired Premium: 50 existing swipes must enforce the free limit.
+  const expiredSwipeUid = "premium_swipe_expired";
+  seedUser(expiredSwipeUid, now - 1000, {
+    dailySwipesCount: 50,
+    dailyLikesCount: 0,
+  });
+  mockDb.set("users/swipe_expired_target", {
+    userId: "swipe_expired_target",
+    name: "Swipe Target",
+    isBanned: false,
+  });
+
+  const expiredSwipeRes = await post(
+    "/api/v1/performSwipeAction",
+    await tokenFor(expiredSwipeUid),
+    { targetUserId: "swipe_expired_target", action: "PASS" }
+  );
+  const expiredSwipeData = await expiredSwipeRes.json();
+  assert.equal(expiredSwipeRes.status, 400);
+  assert.match(expiredSwipeData.error, /Daily swipe limit reached/);
+
+  // 3. Active Premium: 20 existing messages must not block another message.
+  const activeChatUid = "a_chat_active";
+  const activeChatTarget = "z_chat_active_target";
+  const activeConvId = `${activeChatUid}_${activeChatTarget}`;
+  seedUser(activeChatUid, now + 86400000, {
+    dailyMessagesSentCount: 20,
+  });
+  mockDb.set(`users/${activeChatTarget}`, {
+    userId: activeChatTarget,
+    name: "Chat Target",
+    isBanned: false,
+  });
+  mockDb.set(`matches/${activeConvId}`, { matchId: activeConvId });
+
+  const activeChatRes = await post(
+    "/api/v1/sendChatMessageSecure",
+    await tokenFor(activeChatUid),
+    { targetUserId: activeChatTarget, text: "Premium test message", type: "TEXT" }
+  );
+  const activeChatData = await activeChatRes.json();
+  assert.equal(activeChatRes.status, 200);
+  assert.equal(activeChatData.success, true);
+  assert.equal(activeChatData.dailyMessagesSentCount, 20);
+
+  // 4. Expired Premium: 20 existing messages must enforce the free limit.
+  const expiredChatUid = "a_chat_expired";
+  const expiredChatTarget = "z_chat_expired_target";
+  const expiredConvId = `${expiredChatUid}_${expiredChatTarget}`;
+  seedUser(expiredChatUid, now - 1000, {
+    dailyMessagesSentCount: 20,
+  });
+  mockDb.set(`users/${expiredChatTarget}`, {
+    userId: expiredChatTarget,
+    name: "Chat Target",
+    isBanned: false,
+  });
+  mockDb.set(`matches/${expiredConvId}`, { matchId: expiredConvId });
+
+  const expiredChatRes = await post(
+    "/api/v1/sendChatMessageSecure",
+    await tokenFor(expiredChatUid),
+    { targetUserId: expiredChatTarget, text: "Expired test message", type: "TEXT" }
+  );
+  const expiredChatData = await expiredChatRes.json();
+  assert.equal(expiredChatRes.status, 400);
+  assert.match(expiredChatData.error, /Daily message limit reached/);
+});
+
 });
