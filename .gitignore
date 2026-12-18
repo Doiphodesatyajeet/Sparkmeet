@@ -20,3 +20,6 @@ debug.keystore
 # Signing secrets - never commit
 sparkmeet-upload-key.jks
 sparkmeet-upload-key.base64
+
+# Firebase config - restored securely in GitHub Actions
+app/google-services.json
