@@ -24,13 +24,13 @@ describe("Durable Object Rate Limiter Integration", () => {
           name: "test-worker",
           compatibilityDate: "2024-11-01",
           compatibilityFlags: ["nodejs_compat"],
+          env: { RATE_LIMITER: { type: "durable-object", worker: "test-worker", exportName: "RateLimiterDO" } },
           manifest: {
             mainModule: "index.js",
             modulesRoot: resolve(process.cwd(), "src"),
             modules,
           },
         },
-        durableObjects: { RATE_LIMITER: { className: "RateLimiterDO" } },
         dev: { rootPath: process.cwd() },
       }],
     });
