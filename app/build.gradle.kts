@@ -26,18 +26,10 @@ android {
 
   signingConfigs {
     create("release") {
-      val uploadKeyBase64 = file("${rootDir}/sparkmeet-upload-key.base64")
-      val uploadKeyFile = file("${rootDir}/sparkmeet-upload-key.jks")
-      if (uploadKeyBase64.exists()) {
-        try {
-          val decoded = Base64.getMimeDecoder().decode(uploadKeyBase64.readText().trim())
-          uploadKeyFile.writeBytes(decoded)
-        } catch (_: Exception) {}
-      }
-      storeFile = uploadKeyFile
-      storePassword = "SparkMeetUploadKey2026Secure!"
-      keyAlias = "sparkmeet-upload"
-      keyPassword = "SparkMeetUploadKey2026Secure!"
+      storeFile = file("${rootDir}/sparkmeet-upload-key.jks")
+      storePassword = providers.environmentVariable("UPLOAD_STORE_PASSWORD").getOrElse("")
+      keyAlias = providers.environmentVariable("UPLOAD_KEY_ALIAS").getOrElse("sparkmeet-upload")
+      keyPassword = providers.environmentVariable("UPLOAD_KEY_PASSWORD").getOrElse("")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")

@@ -1,11 +1,19 @@
-name: Build SparkMeet APK
+name: Build SparkMeet Release APK
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
+    env:
+      UPLOAD_STORE_PASSWORD: ${{ secrets.UPLOAD_STORE_PASSWORD }}
+      UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+      UPLOAD_KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
 
     steps:
       - name: Checkout repository
@@ -19,28 +27,33 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
 
-      - name: Verify project
+      - name: Restore upload signing key
+        env:
+          UPLOAD_KEY_BASE64: ${{ secrets.UPLOAD_KEY_BASE64 }}
         run: |
-          echo "=== Project files ==="
-          ls -la
-          echo "=== App directory ==="
-          ls -la app
+          test -n "$UPLOAD_KEY_BASE64"
+          printf '%s' "$UPLOAD_KEY_BASE64" | base64 --decode > sparkmeet-upload-key.jks
+          chmod 600 sparkmeet-upload-key.jks
+          test -s sparkmeet-upload-key.jks
+
+      - name: Verify signing key
+        run: |
+          keytool -list \
+            -keystore sparkmeet-upload-key.jks \
+            -storepass "$UPLOAD_STORE_PASSWORD" \
+            -alias "$UPLOAD_KEY_ALIAS" >/dev/null
+          echo "Signing key verification successful."
 
       - name: Build Release APK
         run: |
-          gradle assembleRelease --stacktrace
-
-      - name: Find APK
-        run: |
-          echo "=== Generated APK files ==="
-          find . -type f -path "*/build/outputs/apk/release/*.apk" -print
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: SparkMeet-release-apk
-          path: "**/build/outputs/apk/release/*.apk"
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+          retention-days: 7
