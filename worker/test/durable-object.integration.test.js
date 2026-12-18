@@ -1,5 +1,5 @@
 /**
- * Durable Object Integration Test for Miniflare 4
+ * Durable Object Integration Test for Miniflare 5
  * Tests real rate-limit enforcement and concurrent requests.
  */
 
@@ -12,16 +12,28 @@ describe("Durable Object Rate Limiter Integration", () => {
 
   before(async () => {
     mf = new Miniflare({
-      scriptPath: "src/index.js",
-      modules: true,
-      modulesRules: [
-        { type: "ESModule", include: ["**/*.js"] },
-      ],
-      durableObjects: {
-        RATE_LIMITER: "RateLimiterDO",
-      },
-      compatibilityDate: "2024-11-01",
-      compatibilityFlags: ["nodejs_compat"],
+      workers: [{
+        name: "test-worker",
+        modulesRoot: "src",
+        modules: [
+          { type: "ESModule", path: "index.js" },
+          { type: "ESModule", path: "admin.js" },
+          { type: "ESModule", path: "admob.js" },
+          { type: "ESModule", path: "auth.js" },
+          { type: "ESModule", path: "billing.js" },
+          { type: "ESModule", path: "chat.js" },
+          { type: "ESModule", path: "firestore.js" },
+          { type: "ESModule", path: "googleAuth.js" },
+          { type: "ESModule", path: "premiumEntitlement.js" },
+          { type: "ESModule", path: "rateLimiter.js" },
+          { type: "ESModule", path: "swipe.js" },
+        ],
+        durableObjects: {
+          RATE_LIMITER: { className: "RateLimiterDO" },
+        },
+        compatibilityDate: "2024-11-01",
+        compatibilityFlags: ["nodejs_compat"],
+      }],
     });
   });
 
