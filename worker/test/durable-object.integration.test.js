@@ -1,3 +1,4 @@
+
 /**
  * Durable Object Integration Test for Miniflare 5.
  * Tests real rate-limit enforcement and concurrent requests.
@@ -14,6 +15,7 @@ describe("Durable Object Rate Limiter Integration", () => {
 
   before(async () => {
     const srcDir = resolve(process.cwd(), "src");
+
     const moduleFiles = [
       "index.js",
       "admin.js",
@@ -45,26 +47,42 @@ describe("Durable Object Rate Limiter Integration", () => {
             name: "test-worker",
             compatibilityDate: "2024-11-01",
             compatibilityFlags: ["nodejs_compat"],
+
             manifest: {
               mainModule: "index.js",
               modulesRoot: srcDir,
               modules,
             },
+
+            exports: {
+              RateLimiterDO: {
+                type: "durable-object",
+                storage: "sqlite",
+              },
             },
-            durableObjects: {
-              RATE_LIMITER: "RateLimiterDO",
+
+            env: {
+              RATE_LIMITER: {
+                type: "durable-object",
+                worker: "test-worker",
+                exportName: "RateLimiterDO",
+              },
             },
           },
+        },
       ],
     });
   });
 
   after(async () => {
-    if (mf) await mf.dispose();
+    if (mf) {
+      await mf.dispose();
+    }
   });
 
   test("Worker health endpoint responds successfully", async () => {
     const res = await mf.dispatchFetch("http://localhost/health");
+
     assert.equal(res.status, 200);
 
     const data = await res.json();
@@ -79,7 +97,9 @@ describe("Durable Object Rate Limiter Integration", () => {
     const requests = Array.from({ length: 50 }, () =>
       stub.fetch("https://rate-limiter/check", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({
           action: "check_and_increment",
           limit: 10,
@@ -96,6 +116,7 @@ describe("Durable Object Rate Limiter Integration", () => {
       10,
       "Exactly 10 concurrent requests should be allowed"
     );
+
     assert.equal(
       statuses.filter((status) => status === 429).length,
       40,
@@ -110,8 +131,12 @@ describe("Durable Object Rate Limiter Integration", () => {
 
     const response = await stub.fetch("https://rate-limiter/check", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "invalid_action" }),
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "invalid_action",
+      }),
     });
 
     assert.equal(response.status, 400);
