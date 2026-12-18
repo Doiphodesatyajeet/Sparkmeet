@@ -6,33 +6,34 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { Miniflare } from "miniflare";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 describe("Durable Object Rate Limiter Integration", () => {
   let mf;
 
   before(async () => {
+    const moduleFiles = ["index.js", "admin.js", "admob.js", "auth.js", "billing.js", "chat.js", "firestore.js", "googleAuth.js", "premiumEntitlement.js", "rateLimiter.js", "swipe.js"];
+    const modules = Object.fromEntries(moduleFiles.map((file) => [file, {
+      type: "esm",
+      contents: readFileSync(resolve(process.cwd(), "src", file), "utf8"),
+    }]));
     mf = new Miniflare({
       workers: [{
-        name: "test-worker",
-        modulesRoot: "src",
-        modules: [
-          { type: "ESModule", path: "index.js" },
-          { type: "ESModule", path: "admin.js" },
-          { type: "ESModule", path: "admob.js" },
-          { type: "ESModule", path: "auth.js" },
-          { type: "ESModule", path: "billing.js" },
-          { type: "ESModule", path: "chat.js" },
-          { type: "ESModule", path: "firestore.js" },
-          { type: "ESModule", path: "googleAuth.js" },
-          { type: "ESModule", path: "premiumEntitlement.js" },
-          { type: "ESModule", path: "rateLimiter.js" },
-          { type: "ESModule", path: "swipe.js" },
-        ],
-        durableObjects: {
-          RATE_LIMITER: { className: "RateLimiterDO" },
+        config: {
+          name: "test-worker",
+          compatibilityDate: "2024-11-01",
+          compatibilityFlags: ["nodejs_compat"],
+          durableObjects: {
+            RATE_LIMITER: { className: "RateLimiterDO" },
+          },
+          manifest: {
+            mainModule: "index.js",
+            modulesRoot: resolve(process.cwd(), "src"),
+            modules,
+          },
         },
-        compatibilityDate: "2024-11-01",
-        compatibilityFlags: ["nodejs_compat"],
+        dev: { rootPath: process.cwd() },
       }],
     });
   });
