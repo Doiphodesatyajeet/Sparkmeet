@@ -5,7 +5,7 @@
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { Miniflare } from "miniflare";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -13,6 +13,7 @@ describe("Durable Object Rate Limiter Integration", () => {
   let mf;
 
   before(async () => {
+    const srcDir = resolve(process.cwd(), "src");
     const moduleFiles = [
       "index.js",
       "admin.js",
@@ -27,23 +28,39 @@ describe("Durable Object Rate Limiter Integration", () => {
       "swipe.js",
     ];
 
-    const options = convertV4MiniflareOptions({
-      name: "test-worker",
-      rootPath: process.cwd(),
-      compatibilityDate: "2024-11-01",
-      compatibilityFlags: ["nodejs_compat"],
-      modules: moduleFiles.map((file) => ({
-        type: "ESModule",
-        path: file,
-        contents: readFileSync(resolve(process.cwd(), "src", file), "utf8"),
-      })),
-      modulesRoot: resolve(process.cwd(), "src"),
-      durableObjects: {
-        RATE_LIMITER: { className: "RateLimiterDO" },
-      },
-    });
+    const modules = Object.fromEntries(
+      moduleFiles.map((file) => [
+        file,
+        {
+          type: "esm",
+          contents: readFileSync(resolve(srcDir, file), "utf8"),
+        },
+      ])
+    );
 
-    mf = new Miniflare(options);
+    mf = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: "test-worker",
+            compatibilityDate: "2024-11-01",
+            compatibilityFlags: ["nodejs_compat"],
+            manifest: {
+              mainModule: "index.js",
+              modulesRoot: srcDir,
+              modules,
+            },
+            env: {
+              RATE_LIMITER: {
+                type: "durable-object",
+                worker: "test-worker",
+                exportName: "RateLimiterDO",
+              },
+            },
+          },
+        },
+      ],
+    });
   });
 
   after(async () => {
