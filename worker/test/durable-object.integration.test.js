@@ -50,11 +50,11 @@ describe("Durable Object Rate Limiter Integration", () => {
               modulesRoot: srcDir,
               modules,
             },
+            },
             durableObjects: {
               RATE_LIMITER: "RateLimiterDO",
             },
           },
-        },
       ],
     });
   });
