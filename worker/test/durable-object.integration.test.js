@@ -50,12 +50,8 @@ describe("Durable Object Rate Limiter Integration", () => {
               modulesRoot: srcDir,
               modules,
             },
-            env: {
-              RATE_LIMITER: {
-                type: "durable-object",
-                worker: "test-worker",
-                exportName: "RateLimiterDO",
-              },
+            durableObjects: {
+              RATE_LIMITER: "RateLimiterDO",
             },
           },
         },
