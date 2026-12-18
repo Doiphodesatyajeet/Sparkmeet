@@ -1,11 +1,11 @@
 /**
- * Durable Object Integration Test for Miniflare 5
+ * Durable Object Integration Test for Miniflare 5.
  * Tests real rate-limit enforcement and concurrent requests.
  */
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { Miniflare } from "miniflare";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -13,27 +13,37 @@ describe("Durable Object Rate Limiter Integration", () => {
   let mf;
 
   before(async () => {
-    const moduleFiles = ["index.js", "admin.js", "admob.js", "auth.js", "billing.js", "chat.js", "firestore.js", "googleAuth.js", "premiumEntitlement.js", "rateLimiter.js", "swipe.js"];
-    const modules = Object.fromEntries(moduleFiles.map((file) => [file, {
-      type: "esm",
-      contents: readFileSync(resolve(process.cwd(), "src", file), "utf8"),
-    }]));
-    mf = new Miniflare({
-      workers: [{
-        config: {
-          name: "test-worker",
-          compatibilityDate: "2024-11-01",
-          compatibilityFlags: ["nodejs_compat"],
-          manifest: {
-            mainModule: "index.js",
-            modulesRoot: resolve(process.cwd(), "src"),
-            modules,
-          },
-        },
-        durableObjects: { RATE_LIMITER: { className: "RateLimiterDO" } },
-        dev: { rootPath: process.cwd() },
-      }],
+    const moduleFiles = [
+      "index.js",
+      "admin.js",
+      "admob.js",
+      "auth.js",
+      "billing.js",
+      "chat.js",
+      "firestore.js",
+      "googleAuth.js",
+      "premiumEntitlement.js",
+      "rateLimiter.js",
+      "swipe.js",
+    ];
+
+    const options = convertV4MiniflareOptions({
+      name: "test-worker",
+      rootPath: process.cwd(),
+      compatibilityDate: "2024-11-01",
+      compatibilityFlags: ["nodejs_compat"],
+      modules: moduleFiles.map((file) => ({
+        type: "ESModule",
+        path: file,
+        contents: readFileSync(resolve(process.cwd(), "src", file), "utf8"),
+      })),
+      modulesRoot: resolve(process.cwd(), "src"),
+      durableObjects: {
+        RATE_LIMITER: { className: "RateLimiterDO" },
+      },
     });
+
+    mf = new Miniflare(options);
   });
 
   after(async () => {
@@ -73,7 +83,6 @@ describe("Durable Object Rate Limiter Integration", () => {
       10,
       "Exactly 10 concurrent requests should be allowed"
     );
-
     assert.equal(
       statuses.filter((status) => status === 429).length,
       40,
