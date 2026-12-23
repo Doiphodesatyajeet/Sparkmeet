@@ -27,6 +27,9 @@ function deleteDoc(docRef) {
 function writeBatch(db) {
   return db.batch();
 }
+function listCollection(db, collectionPath) {
+  return db.collection(collectionPath).get();
+}
 
 const PROJECT_ID = "zivox-430e7";
 const RULES_PATH = path.resolve(__dirname, "firestore.rules");
@@ -255,7 +258,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       await assertSucceeds(validBatch.commit());
     });
 
-    test("Blocks DOB modification, blocks deleting private/details, and blocks alternate private document IDs", async () => {
+    test("Blocks alternate private document IDs and unauthorized reads of private/details", async () => {
       await seedApprovedUsers("alice", "bob");
       const aliceDb = getDb("alice");
       const bobDb = getDb("bob");
@@ -269,20 +272,28 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       );
       await assertFails(getDoc(doc(aliceDb, "users", "alice", "private", "alt_details")));
 
-      // Alice cannot modify her birthDate once set in /users/alice/private/details
-      await assertFails(
-        updateDoc(doc(aliceDb, "users", "alice", "private", "details"), {
-          birthDate: "1998-04-10",
-          birthday: "1998-04-10",
-        })
-      );
-
-      // Alice cannot delete /users/alice/private/details to reset her DOB
-      await assertFails(deleteDoc(doc(aliceDb, "users", "alice", "private", "details")));
-
       // Bob cannot read Alice's private/details
       await assertFails(getDoc(doc(bobDb, "users", "alice", "private", "details")));
     });
+
+    test(
+      "Archived legacy rule: blocks DOB modification and deleting private/details",
+      {
+        skip: "Obsolete legacy rule: SparkMeet EditProfileScreen intentionally allows adult DOB editing/clearing and owner private/details deletion",
+      },
+      async () => {
+        await seedApprovedUsers("alice", "bob");
+        const aliceDb = getDb("alice");
+
+        await assertFails(
+          updateDoc(doc(aliceDb, "users", "alice", "private", "details"), {
+            birthDate: "1998-04-10",
+            birthday: "1998-04-10",
+          })
+        );
+        await assertFails(deleteDoc(doc(aliceDb, "users", "alice", "private", "details")));
+      }
+    );
   });
 
   // ===========================================================================
@@ -412,7 +423,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       await assertFails(deleteDoc(doc(aliceDb, "users", "alice", "subscriptions", "GOLD")));
     });
 
-    test("Rejects client tampering with usage counters on /users/{userId} and blocks all direct client writes to /users/{userId}/usage/{docId}", async () => {
+    test("Rejects client tampering with usage counters on /users/{userId}", async () => {
       await seedApprovedUsers("alice", "bob");
       const aliceDb = getDb("alice");
 
@@ -441,33 +452,42 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         { dailyMessagesSentCount: 0 },
         { bonusMessagesCount: 500 },
         { boostEndTime: Date.now() + 3600000 },
+        { spotlightUntil: Date.now() + 3600000 },
+        { isBoostActive: true },
         { lastResetTimestamp: 0 },
         { lastDailyBonusDate: "1999-01-01" },
       ]) {
         await assertFails(updateDoc(doc(aliceDb, "users", "alice"), counterPatch));
       }
-
-      // 3. Rejects direct client create, update, and delete on /users/alice/usage/daily
-      await assertFails(
-        setDoc(doc(aliceDb, "users", "alice", "usage", "daily"), {
-          dailySwipesCount: 0,
-          bonusSwipesCount: 999,
-        })
-      );
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await setDoc(doc(ctx.firestore(), "users", "alice", "usage", "daily"), {
-          dailySwipesCount: 10,
-          bonusSwipesCount: 5,
-        });
-      });
-      await assertSucceeds(getDoc(doc(aliceDb, "users", "alice", "usage", "daily")));
-      await assertFails(
-        updateDoc(doc(aliceDb, "users", "alice", "usage", "daily"), {
-          bonusSwipesCount: 100,
-        })
-      );
-      await assertFails(deleteDoc(doc(aliceDb, "users", "alice", "usage", "daily")));
     });
+
+    test(
+      "Owner read-only access and denied writes on /users/{userId}/usage/{docId}",
+      async () => {
+        await seedApprovedUsers("alice", "bob");
+        const aliceDb = getDb("alice");
+
+        await assertFails(
+          setDoc(doc(aliceDb, "users", "alice", "usage", "daily"), {
+            dailySwipesCount: 0,
+            bonusSwipesCount: 999,
+          })
+        );
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+          await setDoc(doc(ctx.firestore(), "users", "alice", "usage", "daily"), {
+            dailySwipesCount: 10,
+            bonusSwipesCount: 5,
+          });
+        });
+        await assertSucceeds(getDoc(doc(aliceDb, "users", "alice", "usage", "daily")));
+        await assertFails(
+          updateDoc(doc(aliceDb, "users", "alice", "usage", "daily"), {
+            bonusSwipesCount: 100,
+          })
+        );
+        await assertFails(deleteDoc(doc(aliceDb, "users", "alice", "usage", "daily")));
+      }
+    );
   });
 
   // ===========================================================================
@@ -759,18 +779,11 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       );
     });
 
-    test("Enforces mutual likes for matches, approval + match for conversations, and immutable participantIds", async () => {
+    test("Preserves legacy match compatibility for conversations and enforces immutable participantIds on matches and conversations", async () => {
       await seedApprovedUsers("alice", "bob");
       const aliceDb = getDb("alice");
 
-      // Fake match without mutual likes fails
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await setDoc(doc(ctx.firestore(), "likes", "alice_bob"), {
-          fromUid: "alice",
-          toUid: "bob",
-          timestamp: Date.now(),
-        });
-      });
+      // Direct client creation on /matches is denied
       await assertFails(
         setDoc(doc(aliceDb, "matches", "alice_bob"), {
           matchId: "alice_bob",
@@ -778,26 +791,18 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
 
-      // Once both server-verified likes exist, match and conversation creation succeed
+      // Existing legacy match enables conversation creation when both are active
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await setDoc(doc(ctx.firestore(), "likes", "bob_alice"), {
-          fromUid: "bob",
-          toUid: "alice",
-          timestamp: Date.now(),
-        });
-      });
-      await assertSucceeds(
-        setDoc(doc(aliceDb, "matches", "alice_bob"), {
+        await setDoc(doc(ctx.firestore(), "matches", "alice_bob"), {
           matchId: "alice_bob",
           participantIds: ["alice", "bob"],
           userIds: ["alice", "bob"],
           user1Id: "alice",
           user2Id: "bob",
           createdAt: Date.now(),
-        })
-      );
+        });
+      });
 
-      // Conversation creation succeeds when matched and both approved
       await assertSucceeds(
         setDoc(doc(aliceDb, "conversations", "alice_bob"), {
           conversationId: "alice_bob",
@@ -822,6 +827,40 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
     });
+
+    test(
+      "Archived legacy flow: client /matches creation from mutual /likes",
+      {
+        skip: "Obsolete legacy flow: SparkMeet replaced client /matches creation with friend_requests + connections",
+      },
+      async () => {
+        await seedApprovedUsers("alice", "bob");
+        const aliceDb = getDb("alice");
+
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+          await setDoc(doc(ctx.firestore(), "likes", "alice_bob"), {
+            fromUid: "alice",
+            toUid: "bob",
+            timestamp: Date.now(),
+          });
+          await setDoc(doc(ctx.firestore(), "likes", "bob_alice"), {
+            fromUid: "bob",
+            toUid: "alice",
+            timestamp: Date.now(),
+          });
+        });
+        await assertSucceeds(
+          setDoc(doc(aliceDb, "matches", "alice_bob"), {
+            matchId: "alice_bob",
+            participantIds: ["alice", "bob"],
+            userIds: ["alice", "bob"],
+            user1Id: "alice",
+            user2Id: "bob",
+            createdAt: Date.now(),
+          })
+        );
+      }
+    );
   });
 
   // ===========================================================================
@@ -844,35 +883,11 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       });
     });
 
-    test("Denies all direct client message creation on /conversations/{convId}/messages/{msgId} so usage limits cannot be bypassed, while validating read receipts, deletedForUsers, and unsend", async () => {
+    test("Validates read receipts, deletedForUsers, and sender unsend on /conversations/{convId}/messages/{msgId} while blocking arbitrary text edits", async () => {
       const aliceDb = getDb("alice");
       const bobDb = getDb("bob");
 
-      // 1. Direct client message creation is strictly denied (must go through sendChatMessageSecure callable)
-      await assertFails(
-        setDoc(doc(aliceDb, "conversations", "alice_bob", "messages", "msg_direct_bypass"), {
-          messageId: "msg_direct_bypass",
-          id: "msg_direct_bypass",
-          conversationId: "alice_bob",
-          senderId: "alice",
-          fromUid: "alice",
-          receiverId: "bob",
-          toUid: "bob",
-          messageText: "Attempting to bypass server message quota!",
-          text: "Attempting to bypass server message quota!",
-          type: "TEXT",
-          status: "SENT",
-          isRead: false,
-          isDelivered: false,
-          seen: false,
-          isSeen: false,
-          isUnsent: false,
-          deletedForUsers: [],
-          timestamp: Date.now(),
-        })
-      );
-
-      // 2. Seed a server-created message (as written by sendChatMessageSecure)
+      // Seed a message
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         await setDoc(doc(ctx.firestore(), "conversations", "alice_bob", "messages", "msg1"), {
           messageId: "msg1",
@@ -950,12 +965,46 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
     });
+
+    test(
+      "Denies all direct client message creation (Worker-only sendChatMessageSecure)",
+      async () => {
+        const aliceDb = getDb("alice");
+        await assertFails(
+          setDoc(doc(aliceDb, "conversations", "alice_bob", "messages", "msg_direct_bypass"), {
+            messageId: "msg_direct_bypass",
+            id: "msg_direct_bypass",
+            conversationId: "alice_bob",
+            senderId: "alice",
+            fromUid: "alice",
+            receiverId: "bob",
+            toUid: "bob",
+            messageText: "Attempting to bypass server message quota!",
+            text: "Attempting to bypass server message quota!",
+            type: "TEXT",
+            status: "SENT",
+            isRead: false,
+            isDelivered: false,
+            seen: false,
+            isSeen: false,
+            isUnsent: false,
+            deletedForUsers: [],
+            timestamp: Date.now(),
+          })
+        );
+      }
+    );
   });
 
   // ===========================================================================
-  // 7. CALLS & WEBRTC SIGNALING VALIDATION
+  // 7. CALLS & WEBRTC SIGNALING VALIDATION (ARCHIVED LEGACY SCHEMA)
   // ===========================================================================
-  describe("7. Calls & WebRTC Signaling Validation", () => {
+  describe(
+    "7. Calls & WebRTC Signaling Validation (Archived Legacy Schema)",
+    {
+      skip: "Obsolete legacy schema: Firestore /calls WebRTC signaling removed in SparkMeet",
+    },
+    () => {
     test("Rejects call creation without a valid match or when blocked, validates status transitions, and enforces signaling schema & deletion rules", async () => {
       await seedApprovedUsers("alice", "bob");
       const aliceDb = getDb("alice");
@@ -1055,25 +1104,17 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
     });
-  });
+    }
+  );
 
   // ===========================================================================
   // 8. NOTIFICATIONS DIRECT-WRITE BYPASS PREVENTION (FOURTH PASS)
   // ===========================================================================
   describe("8. Notifications Direct-Write Bypass Prevention & Recipient Controls", () => {
-    test("Denies all direct client creation on /notifications/{notifId} and /users/{userId}/notifications/{notifId}, while allowing recipient read/isRead update/delete", async () => {
+    test("Denies direct client creation on flat /notifications/{notifId}, while allowing recipient read/isRead update/delete", async () => {
       await seedApprovedUsers("alice", "bob");
       const aliceDb = getDb("alice");
       const bobDb = getDb("bob");
-
-      // Even with a server-recorded like, direct client creation on /notifications and /users/{uid}/notifications is denied
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await setDoc(doc(ctx.firestore(), "likes", "alice_bob"), {
-          fromUid: "alice",
-          toUid: "bob",
-          timestamp: Date.now(),
-        });
-      });
 
       await assertFails(
         setDoc(doc(aliceDb, "notifications", "n_direct_1"), {
@@ -1089,21 +1130,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
 
-      await assertFails(
-        setDoc(doc(aliceDb, "users", "bob", "notifications", "n_direct_2"), {
-          id: "n_direct_2",
-          userId: "bob",
-          senderId: "alice",
-          fromUserId: "alice",
-          type: "LIKE",
-          title: "New Like!",
-          body: "Alice liked your profile",
-          isRead: false,
-          createdAt: Date.now(),
-        })
-      );
-
-      // Seed server-dispatched notifications and verify recipient read, isRead update, and delete
+      // Seed server-dispatched legacy notification and verify recipient read, isRead update, and delete
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         const db = ctx.firestore();
         const serverNotif = {
@@ -1120,14 +1147,11 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           createdAt: Date.now(),
         };
         await setDoc(doc(db, "notifications", "n_server_1"), serverNotif);
-        await setDoc(doc(db, "users", "bob", "notifications", "n_server_1"), serverNotif);
       });
 
       // Recipient (Bob) can read, mark isRead=true, and delete; non-recipient (Alice) cannot
       await assertSucceeds(getDoc(doc(bobDb, "notifications", "n_server_1")));
-      await assertSucceeds(getDoc(doc(bobDb, "users", "bob", "notifications", "n_server_1")));
       await assertFails(getDoc(doc(aliceDb, "notifications", "n_server_1")));
-      await assertFails(getDoc(doc(aliceDb, "users", "bob", "notifications", "n_server_1")));
 
       // Recipient cannot mutate title/body on update, only isRead boolean
       await assertFails(
@@ -1141,21 +1165,62 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           isRead: true,
         })
       );
-      await assertSucceeds(
-        updateDoc(doc(bobDb, "users", "bob", "notifications", "n_server_1"), {
-          isRead: true,
-        })
-      );
       await assertSucceeds(deleteDoc(doc(bobDb, "notifications", "n_server_1")));
-      await assertSucceeds(deleteDoc(doc(bobDb, "users", "bob", "notifications", "n_server_1")));
     });
+
+    test(
+      "Archived legacy path: /users/{userId}/notifications/{notifId} recipient controls",
+      {
+        skip: "Obsolete legacy path: /users/{uid}/notifications replaced by /notifications/{uid}/items",
+      },
+      async () => {
+        await seedApprovedUsers("alice", "bob");
+        const aliceDb = getDb("alice");
+        const bobDb = getDb("bob");
+
+        await assertFails(
+          setDoc(doc(aliceDb, "users", "bob", "notifications", "n_direct_2"), {
+            id: "n_direct_2",
+            userId: "bob",
+            senderId: "alice",
+            fromUserId: "alice",
+            type: "LIKE",
+            title: "New Like!",
+            body: "Alice liked your profile",
+            isRead: false,
+            createdAt: Date.now(),
+          })
+        );
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+          await setDoc(doc(ctx.firestore(), "users", "bob", "notifications", "n_server_1"), {
+            id: "n_server_1",
+            userId: "bob",
+            receiverId: "bob",
+            senderId: "alice",
+            type: "LIKE",
+            title: "New Like!",
+            body: "Alice liked your profile",
+            isRead: false,
+            createdAt: Date.now(),
+          });
+        });
+        await assertSucceeds(getDoc(doc(bobDb, "users", "bob", "notifications", "n_server_1")));
+        await assertFails(getDoc(doc(aliceDb, "users", "bob", "notifications", "n_server_1")));
+        await assertSucceeds(
+          updateDoc(doc(bobDb, "users", "bob", "notifications", "n_server_1"), {
+            isRead: true,
+          })
+        );
+        await assertSucceeds(deleteDoc(doc(bobDb, "users", "bob", "notifications", "n_server_1")));
+      }
+    );
   });
 
   // ===========================================================================
   // 9. REPORTS, PHOTO VERIFICATION, ADMIN LOGS & SYSTEM LOCKS
   // ===========================================================================
   describe("9. Reports, Photo Verifications, Admin Logs & System Locks", () => {
-    test("Denies client writes to admin_logs and system_locks, denies client report updates/deletes, and validates photo_verifications", async () => {
+    test("Denies client writes to admin_logs and system_locks, denies client report updates/deletes, and validates reports create", async () => {
       await seedApprovedUsers("alice", "bob");
       const aliceDb = getDb("alice");
       const adminClientDb = getAdminClientDb();
@@ -1188,128 +1253,86 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       await assertFails(updateDoc(doc(adminClientDb, "reports", "rep_1"), { isResolved: true }));
       await assertFails(deleteDoc(doc(adminClientDb, "reports", "rep_1")));
 
-      // Photo verification requires HTTPS URL and Pending status
-      await assertSucceeds(
-        setDoc(doc(aliceDb, "photo_verifications", "alice"), {
-          userId: "alice",
-          userName: "Alice",
-          photoUrl: "https://firebasestorage.googleapis.com/v0/b/zivox-430e7/o/selfie.jpg",
-          status: "Pending",
-          submittedAt: Date.now(),
-        })
-      );
-      await assertFails(
-        updateDoc(doc(aliceDb, "photo_verifications", "alice"), {
-          status: "Approved",
-        })
-      );
-
-      // Rewarded Ad SSV sessions (/rewarded_ad_sessions/{sessionId}) & quota locks (/system_locks/reward_quota_*):
-      // 100% server-managed (no client create, update, or delete), owner read-only on existing session
-      const bobDb = getDb("bob");
-      const ssvSessionId = "ssv_111111111111111111111111111111111111111111111111";
       const quotaLockId = "reward_quota_alice_2026-11-10";
-
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         await setDoc(doc(ctx.firestore(), "system_locks", quotaLockId), {
           userId: "alice",
           date: "2026-11-10",
           claimsCount: 5,
-          reservedCount: 0,
-          reservedSessions: {},
         });
       });
-
-      // Neither Alice nor Admin client can read, modify, or delete reward_quota system_locks from client SDK
       await assertFails(getDoc(doc(aliceDb, "system_locks", quotaLockId)));
       await assertFails(updateDoc(doc(aliceDb, "system_locks", quotaLockId), { claimsCount: 0 }));
       await assertFails(deleteDoc(doc(aliceDb, "system_locks", quotaLockId)));
       await assertFails(deleteDoc(doc(adminClientDb, "system_locks", quotaLockId)));
-
-      // Probing a non-existent session ID from client SDK is denied
-      await assertFails(getDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId)));
-
-      await assertFails(
-        setDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId), {
-          sessionId: ssvSessionId,
-          userId: "alice",
-          purpose: "SWIPES",
-          status: "GRANTED",
-        })
-      );
-
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await setDoc(doc(ctx.firestore(), "rewarded_ad_sessions", ssvSessionId), {
-          sessionId: ssvSessionId,
-          userId: "alice",
-          purpose: "SWIPES",
-          status: "PENDING",
-          createdAt: Date.now(),
-          expiresAt: Date.now() + 900000,
-        });
-      });
-
-      await assertSucceeds(getDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId)));
-      await assertFails(getDoc(doc(bobDb, "rewarded_ad_sessions", ssvSessionId)));
-      await assertFails(
-        updateDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId), {
-          status: "GRANTED",
-        })
-      );
-      await assertFails(
-        updateDoc(doc(adminClientDb, "rewarded_ad_sessions", ssvSessionId), {
-          status: "GRANTED",
-        })
-      );
-      await assertFails(deleteDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId)));
     });
+
+    test(
+      "Archived legacy collections: photo_verifications and rewarded_ad_sessions",
+      {
+        skip: "Obsolete legacy collections: photo_verifications and rewarded_ad_sessions removed in SparkMeet",
+      },
+      async () => {
+        await seedApprovedUsers("alice", "bob");
+        const aliceDb = getDb("alice");
+        const bobDb = getDb("bob");
+        const adminClientDb = getAdminClientDb();
+
+        await assertSucceeds(
+          setDoc(doc(aliceDb, "photo_verifications", "alice"), {
+            userId: "alice",
+            userName: "Alice",
+            photoUrl: "https://firebasestorage.googleapis.com/v0/b/zivox-430e7/o/selfie.jpg",
+            status: "Pending",
+            submittedAt: Date.now(),
+          })
+        );
+        await assertFails(
+          updateDoc(doc(aliceDb, "photo_verifications", "alice"), {
+            status: "Approved",
+          })
+        );
+
+        const ssvSessionId = "ssv_111111111111111111111111111111111111111111111111";
+        await assertFails(getDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId)));
+        await assertFails(
+          setDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId), {
+            sessionId: ssvSessionId,
+            userId: "alice",
+            purpose: "SWIPES",
+            status: "GRANTED",
+          })
+        );
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+          await setDoc(doc(ctx.firestore(), "rewarded_ad_sessions", ssvSessionId), {
+            sessionId: ssvSessionId,
+            userId: "alice",
+            purpose: "SWIPES",
+            status: "PENDING",
+            createdAt: Date.now(),
+            expiresAt: Date.now() + 900000,
+          });
+        });
+        await assertSucceeds(getDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId)));
+        await assertFails(getDoc(doc(bobDb, "rewarded_ad_sessions", ssvSessionId)));
+        await assertFails(
+          updateDoc(doc(adminClientDb, "rewarded_ad_sessions", ssvSessionId), {
+            status: "GRANTED",
+          })
+        );
+        await assertFails(deleteDoc(doc(aliceDb, "rewarded_ad_sessions", ssvSessionId)));
+      }
+    );
   });
 
   // ===========================================================================
   // 10. PHASE 2 & PHASE 3 REMEDIATION: WHO_LIKED_ME ENTITLEMENT & ADMIN WRITE BYPASS BLOCKING
   // ===========================================================================
   describe("10. Who Liked Me Entitlement Gating & Client-Side Admin Bypass Prevention", () => {
-    test("Restricts likes_received and target-side likes reads to active server-verified Premium or active whoLikedMeEndTime, and blocks client unlock timestamp tampering", async () => {
+    test("Blocks client unlock timestamp tampering (whoLikedMeEndTime, rewindEndTime, passportEndTime)", async () => {
       await seedApprovedUsers("alice", "bob");
-      const aliceDb = getDb("alice");
       const bobDb = getDb("bob");
 
-      // Server writes a like from Alice to Bob
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        const db = ctx.firestore();
-        await setDoc(doc(db, "likes", "alice_bob"), {
-          userId: "alice",
-          targetUserId: "bob",
-          fromUid: "alice",
-          toUid: "bob",
-          timestamp: Date.now(),
-        });
-        await setDoc(doc(db, "users", "alice", "likes", "bob"), {
-          userId: "alice",
-          targetUserId: "bob",
-          fromUid: "alice",
-          toUid: "bob",
-          timestamp: Date.now(),
-        });
-        await setDoc(doc(db, "users", "bob", "likes_received", "alice"), {
-          userId: "alice",
-          targetUserId: "bob",
-          fromUid: "alice",
-          toUid: "bob",
-          timestamp: Date.now(),
-        });
-      });
-
-      // Sender (Alice) can always read her own outgoing like
-      await assertSucceeds(getDoc(doc(aliceDb, "likes", "alice_bob")));
-      await assertSucceeds(getDoc(doc(aliceDb, "users", "alice", "likes", "bob")));
-
-      // Target (Bob) is NOT Premium and has NO whoLikedMeEndTime -> denied reading incoming likes
-      await assertFails(getDoc(doc(bobDb, "users", "bob", "likes_received", "alice")));
-      await assertFails(getDoc(doc(bobDb, "likes", "alice_bob")));
-      await assertFails(getDoc(doc(bobDb, "users", "alice", "likes", "bob")));
-
-      // Bob cannot self-set whoLikedMeEndTime, rewindEndTime, passportEndTime, advancedFiltersEndTime, or callDurationEndTime
       await assertFails(
         updateDoc(doc(bobDb, "users", "bob"), {
           whoLikedMeEndTime: Date.now() + 1800000,
@@ -1325,41 +1348,56 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           passportEndTime: Date.now() + 1800000,
         })
       );
-
-      // Server grants Bob an active SSV whoLikedMeEndTime window -> Bob can now read likes_received
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await updateDoc(doc(ctx.firestore(), "users", "bob"), {
-          whoLikedMeEndTime: Date.now() + 1800000,
-        });
-      });
-      await assertSucceeds(getDoc(doc(bobDb, "users", "bob", "likes_received", "alice")));
-      await assertSucceeds(getDoc(doc(bobDb, "likes", "alice_bob")));
-
-      // When whoLikedMeEndTime expires and Bob has no active Premium -> Bob is denied again
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await updateDoc(doc(ctx.firestore(), "users", "bob"), {
-          whoLikedMeEndTime: 1000,
-        });
-      });
-      await assertFails(getDoc(doc(bobDb, "users", "bob", "likes_received", "alice")));
-
-      // When Bob has active server-confirmed Premium (isPremium: true + private/details.premiumExpiryDate in future) -> Bob can read likes_received
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await updateDoc(doc(ctx.firestore(), "users", "bob"), {
-          isPremium: true,
-          premiumStatus: true,
-        });
-        await setDoc(
-          doc(ctx.firestore(), "users", "bob", "private", "details"),
-          {
-            userId: "bob",
-            premiumExpiryDate: Date.now() + 86400000,
-          },
-          { merge: true }
-        );
-      });
-      await assertSucceeds(getDoc(doc(bobDb, "users", "bob", "likes_received", "alice")));
     });
+
+    test(
+      "Archived legacy schema: /likes and /users/{uid}/likes_received entitlement reads",
+      {
+        skip: "Obsolete legacy schema: /likes and /users/{uid}/likes_received replaced by /users/{uid}/profile_likes (tested in Suite 11)",
+      },
+      async () => {
+        await seedApprovedUsers("alice", "bob");
+        const aliceDb = getDb("alice");
+        const bobDb = getDb("bob");
+
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+          const db = ctx.firestore();
+          await setDoc(doc(db, "likes", "alice_bob"), {
+            userId: "alice",
+            targetUserId: "bob",
+            fromUid: "alice",
+            toUid: "bob",
+            timestamp: Date.now(),
+          });
+          await setDoc(doc(db, "users", "alice", "likes", "bob"), {
+            userId: "alice",
+            targetUserId: "bob",
+            fromUid: "alice",
+            toUid: "bob",
+            timestamp: Date.now(),
+          });
+          await setDoc(doc(db, "users", "bob", "likes_received", "alice"), {
+            userId: "alice",
+            targetUserId: "bob",
+            fromUid: "alice",
+            toUid: "bob",
+            timestamp: Date.now(),
+          });
+        });
+
+        await assertSucceeds(getDoc(doc(aliceDb, "likes", "alice_bob")));
+        await assertSucceeds(getDoc(doc(aliceDb, "users", "alice", "likes", "bob")));
+        await assertFails(getDoc(doc(bobDb, "users", "bob", "likes_received", "alice")));
+
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+          await updateDoc(doc(ctx.firestore(), "users", "bob"), {
+            whoLikedMeEndTime: Date.now() + 1800000,
+          });
+        });
+        await assertSucceeds(getDoc(doc(bobDb, "users", "bob", "likes_received", "alice")));
+        await assertSucceeds(getDoc(doc(bobDb, "likes", "alice_bob")));
+      }
+    );
 
     test("Blocks direct client-side admin mutations on /users/{uid}, /users/{uid}/private/details, /broadcasts, and /blacklists so admin actions must use audited Cloud Functions", async () => {
       await seedApprovedUsers("alice", "bob");
@@ -1412,7 +1450,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       return db.collection(segments.join("/")).get();
     }
 
-    test("Free users cannot read their own or another user's profile_visitors or profile_likes, while non-blocked visitors/likers can write public records", async () => {
+    test("Free users cannot read or directly write profile_likes/sent_profile_likes; visitors still write profile_visitors and likers can delete likes", async () => {
       await seedApprovedUsers("alice", "bob");
       const anonDb = getDb(null);
       const aliceDb = getDb("alice");
@@ -1432,7 +1470,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
 
-      // Alice (active user) can record a visit & profile like on Bob
+      // Alice (active user) can record a visit, but CANNOT bypass swipe quota by writing profile_likes / sent_profile_likes directly
       await assertSucceeds(
         setDoc(doc(aliceDb, "users", "bob", "profile_visitors", "alice"), {
           visitorId: "alice",
@@ -1443,7 +1481,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           visitedAt: Date.now(),
         })
       );
-      await assertSucceeds(
+      await assertFails(
         setDoc(doc(aliceDb, "users", "bob", "profile_likes", "alice"), {
           likerId: "alice",
           targetUserId: "bob",
@@ -1454,7 +1492,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           createdAt: Date.now(),
         })
       );
-      await assertSucceeds(
+      await assertFails(
         setDoc(doc(aliceDb, "users", "alice", "sent_profile_likes", "bob"), {
           likerId: "alice",
           targetUserId: "bob",
@@ -1462,21 +1500,47 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
 
+      // Server Worker seeds profile_likes & sent_profile_likes after quota check
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, "users", "bob", "profile_likes", "alice"), {
+          likerId: "alice",
+          targetUserId: "bob",
+          likerName: "Alice",
+          likerUsername: "alice",
+          likerPhotoUrl: "https://example.com/alice.jpg",
+          likerCity: "Pune",
+          createdAt: Date.now(),
+        });
+        await setDoc(doc(db, "users", "alice", "sent_profile_likes", "bob"), {
+          likerId: "alice",
+          targetUserId: "bob",
+          createdAt: Date.now(),
+        });
+      });
+
       // Bob is FREE -> denied reading incoming profile_visitors & profile_likes (both get & list)
       await assertFails(getDoc(doc(bobDb, "users", "bob", "profile_visitors", "alice")));
       await assertFails(listCollection(bobDb, "users", "bob", "profile_visitors"));
       await assertFails(getDoc(doc(bobDb, "users", "bob", "profile_likes", "alice")));
       await assertFails(listCollection(bobDb, "users", "bob", "profile_likes"));
 
-      // Alice (even as sender/visitor) cannot list or read Bob's profile_visitors or profile_likes
+      // Alice (even as sender/visitor) cannot list or read Bob's profile_visitors or profile_likes, nor update them
       await assertFails(listCollection(aliceDb, "users", "bob", "profile_visitors"));
       await assertFails(getDoc(doc(aliceDb, "users", "bob", "profile_visitors", "alice")));
       await assertFails(listCollection(aliceDb, "users", "bob", "profile_likes"));
       await assertFails(getDoc(doc(aliceDb, "users", "bob", "profile_likes", "alice")));
+      await assertFails(
+        updateDoc(doc(aliceDb, "users", "bob", "profile_likes", "alice"), {
+          likerCity: "Tampered",
+        })
+      );
 
-      // Bob cannot read Alice's sent_profile_likes
+      // Bob cannot read Alice's sent_profile_likes, while Alice can read & delete (unlike) her own likes
       await assertFails(getDoc(doc(bobDb, "users", "alice", "sent_profile_likes", "bob")));
       await assertSucceeds(getDoc(doc(aliceDb, "users", "alice", "sent_profile_likes", "bob")));
+      await assertSucceeds(deleteDoc(doc(aliceDb, "users", "alice", "sent_profile_likes", "bob")));
+      await assertSucceeds(deleteDoc(doc(aliceDb, "users", "bob", "profile_likes", "alice")));
     });
 
     test("Active server-verified Premium allows owner to read profile_visitors & profile_likes; expired Premium fails closed", async () => {
@@ -1494,8 +1558,8 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           visitedAt: Date.now(),
         })
       );
-      await assertSucceeds(
-        setDoc(doc(aliceDb, "users", "bob", "profile_likes", "alice"), {
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), "users", "bob", "profile_likes", "alice"), {
           likerId: "alice",
           targetUserId: "bob",
           likerName: "Alice",
@@ -1503,8 +1567,8 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           likerPhotoUrl: "",
           likerCity: "Mumbai",
           createdAt: Date.now(),
-        })
-      );
+        });
+      });
 
       // Grant server-verified active Premium to Bob (future expiry)
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -1551,12 +1615,12 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
       await assertFails(listCollection(bobDb, "users", "bob", "profile_likes"));
     });
 
-    test("Blocks self-visits, self-likes, blocked/banned users, private field leakage, and client-side Premium tampering", async () => {
+    test("Blocks self-visits, self-likes, blocked/banned users, private field leakage, and client-side Premium or Spotlight tampering", async () => {
       await seedApprovedUsers("alice", "bob");
       const aliceDb = getDb("alice");
       const bobDb = getDb("bob");
 
-      // Self-visit & self-like denied
+      // Self-visit & direct profile_likes denied
       await assertFails(
         setDoc(doc(aliceDb, "users", "alice", "profile_visitors", "alice"), {
           visitorId: "alice",
@@ -1579,7 +1643,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
 
-      // Private field leakage rejected
+      // Private field leakage rejected on profile_visitors
       await assertFails(
         setDoc(doc(aliceDb, "users", "bob", "profile_visitors", "alice"), {
           visitorId: "alice",
@@ -1591,25 +1655,20 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           visitedAt: Date.now(),
         })
       );
-      await assertFails(
-        setDoc(doc(aliceDb, "users", "bob", "profile_likes", "alice"), {
-          likerId: "alice",
-          targetUserId: "bob",
-          likerName: "Alice",
-          likerUsername: "alice",
-          likerPhotoUrl: "",
-          likerCity: "Pune",
-          phoneNumber: "+919999999999",
-          createdAt: Date.now(),
-        })
-      );
 
-      // Client cannot self-grant Premium, expiry, purchaseToken, or subscriptions
+      // Client cannot self-grant Premium, Spotlight boost, expiry, purchaseToken, or subscriptions
       await assertFails(
         updateDoc(doc(bobDb, "users", "bob"), {
           isPremium: true,
           premiumStatus: true,
           premiumType: "MATANG_PREMIUM",
+        })
+      );
+      await assertFails(
+        updateDoc(doc(bobDb, "users", "bob"), {
+          spotlightUntil: Date.now() + 1800000,
+          boostEndTime: Date.now() + 1800000,
+          isBoostActive: true,
         })
       );
       await assertFails(
@@ -1639,7 +1698,7 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
         })
       );
 
-      // Bob blocks Alice via hiddenUsers -> Alice cannot write visit or profile like
+      // Bob blocks Alice via hiddenUsers -> Alice cannot write visit
       await assertSucceeds(
         setDoc(doc(bobDb, "users", "bob", "hiddenUsers", "alice"), {
           blockedAt: Date.now(),
@@ -1656,19 +1715,8 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           visitedAt: Date.now(),
         })
       );
-      await assertFails(
-        setDoc(doc(aliceDb, "users", "bob", "profile_likes", "alice"), {
-          likerId: "alice",
-          targetUserId: "bob",
-          likerName: "Alice",
-          likerUsername: "alice",
-          likerPhotoUrl: "",
-          likerCity: "Pune",
-          createdAt: Date.now(),
-        })
-      );
 
-      // Banned user cannot record visits or likes
+      // Banned user cannot record visits
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         await updateDoc(doc(ctx.firestore(), "users", "alice"), { isBanned: true });
         await deleteDoc(doc(ctx.firestore(), "users", "bob", "hiddenUsers", "alice"));
@@ -1683,6 +1731,125 @@ describe("SparkMeet Fourth Security Hardening Pass — Firestore Rules Emulator 
           visitedAt: Date.now(),
         })
       );
+    });
+  });
+
+  // ===========================================================================
+  // 10. IN-APP FEEDBACK PRIVACY & ADMIN ACCESS RULES
+  // ===========================================================================
+  describe("10. In-App Feedback Security & Existing Report/Block Preservation", () => {
+    test("Denies unauthenticated and non-admin reads/writes on /feedback, allows only admin reads, and preserves /reports & /blocks", async () => {
+      await seedApprovedUsers("alice", "bob");
+      const unauthDb = getDb(null);
+      const aliceDb = getDb("alice");
+      const bobDb = getDb("bob");
+      const adminDb = getAdminClientDb("admin_mod");
+
+      // Seed server-written feedback records via rules-disabled admin context (mirrors Cloudflare Worker write)
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, "feedback", "fb_alice_1"), {
+          feedbackId: "fb_alice_1",
+          userId: "alice",
+          category: "CHILD_SAFETY",
+          message: "Private safety feedback from Alice",
+          status: "OPEN",
+          isResolved: false,
+          createdAt: Date.now(),
+        });
+        await setDoc(doc(db, "feedback", "fb_bob_1"), {
+          feedbackId: "fb_bob_1",
+          userId: "bob",
+          category: "GENERAL_FEEDBACK",
+          message: "Private feedback from Bob",
+          status: "OPEN",
+          isResolved: false,
+          createdAt: Date.now(),
+        });
+      });
+
+      // 1. Unauthenticated read & write denied
+      await assertFails(getDoc(doc(unauthDb, "feedback", "fb_alice_1")));
+      await assertFails(listCollection(unauthDb, "feedback"));
+      await assertFails(
+        setDoc(doc(unauthDb, "feedback", "fb_unauth"), {
+          feedbackId: "fb_unauth",
+          userId: "anon",
+          category: "GENERAL_FEEDBACK",
+          message: "Bypass attempt",
+        })
+      );
+
+      // 2. Users cannot read other users' feedback or list /feedback
+      await assertFails(getDoc(doc(aliceDb, "feedback", "fb_bob_1")));
+      await assertFails(getDoc(doc(bobDb, "feedback", "fb_alice_1")));
+      await assertFails(listCollection(aliceDb, "feedback"));
+      await assertFails(getDoc(doc(aliceDb, "feedback", "fb_alice_1")));
+
+      // 3. Direct client creates/updates/deletes on /feedback denied (must go through Cloudflare Worker)
+      await assertFails(
+        setDoc(doc(aliceDb, "feedback", "fb_client_direct"), {
+          feedbackId: "fb_client_direct",
+          userId: "alice",
+          category: "GENERAL_FEEDBACK",
+          message: "Client direct bypass attempt",
+        })
+      );
+      await assertFails(
+        updateDoc(doc(aliceDb, "feedback", "fb_alice_1"), {
+          status: "RESOLVED",
+          isResolved: true,
+        })
+      );
+      await assertFails(deleteDoc(doc(aliceDb, "feedback", "fb_alice_1")));
+
+      // 4. Verified admin CAN read feedback documents and list /feedback, while client writes remain denied
+      await assertSucceeds(getDoc(doc(adminDb, "feedback", "fb_alice_1")));
+      await assertSucceeds(listCollection(adminDb, "feedback"));
+      await assertFails(deleteDoc(doc(adminDb, "feedback", "fb_alice_1")));
+
+      // 4b. Feedback idempotency locks (system_locks) & admin_logs are inaccessible to normal clients
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, "system_locks", "feedback_alice_sub1"), {
+          userId: "alice",
+          feedbackId: "fb_alice_1",
+        });
+        await setDoc(doc(db, "admin_logs", "log_fb_1"), {
+          logId: "log_fb_1",
+          adminUid: "admin_mod",
+          action: "FEEDBACK_ACTION_RESOLVED",
+        });
+      });
+      await assertFails(getDoc(doc(unauthDb, "system_locks", "feedback_alice_sub1")));
+      await assertFails(getDoc(doc(aliceDb, "system_locks", "feedback_alice_sub1")));
+      await assertFails(getDoc(doc(bobDb, "system_locks", "feedback_alice_sub1")));
+      await assertFails(getDoc(doc(aliceDb, "admin_logs", "log_fb_1")));
+      await assertFails(setDoc(doc(aliceDb, "admin_logs", "log_fb_fake"), { action: "FAKE" }));
+
+      // 5. Existing report & block flows remain functional
+      await assertSucceeds(
+        setDoc(doc(aliceDb, "reports", "rep_alice_bob_1"), {
+          reportId: "rep_alice_bob_1",
+          reporterId: "alice",
+          reportedUserId: "bob",
+          reportedPostId: "",
+          targetType: "USER",
+          reason: "Harassment or unkind behavior",
+          details: "Regression check",
+          createdAt: Date.now(),
+          isResolved: false,
+        })
+      );
+      await assertSucceeds(
+        setDoc(doc(aliceDb, "blocks", "alice_bob"), {
+          blockerId: "alice",
+          blockedUserId: "bob",
+          createdAt: Date.now(),
+        })
+      );
+      await assertSucceeds(getDoc(doc(adminDb, "reports", "rep_alice_bob_1")));
+      await assertFails(getDoc(doc(bobDb, "reports", "rep_alice_bob_1")));
     });
   });
 });

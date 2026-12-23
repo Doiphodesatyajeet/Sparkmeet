@@ -10,13 +10,11 @@ object SparkRoutes {
     const val PROFILE_SETUP = "profile_setup"
     const val WELCOME_CARD = "welcome_card"
 
-    const val HOME = "home"
     const val DISCOVER = "discover"
     const val CONNECTIONS = "connections"
     const val MESSAGES = "messages"
     const val PROFILE = "profile"
 
-    const val CREATE_POST = "create_post"
     const val NOTIFICATIONS = "notifications"
     const val EDIT_PROFILE = "edit_profile"
     const val SETTINGS = "settings"
@@ -30,14 +28,14 @@ object SparkRoutes {
     fun userDetail(userId: String): String = "user_detail/${Uri.encode(userId)}"
     fun chatDetail(userId: String): String = "chat_detail/${Uri.encode(userId)}"
 
-    val bottomTabRoutes = setOf(HOME, DISCOVER, CONNECTIONS, MESSAGES, PROFILE)
+    val bottomTabRoutes = setOf(DISCOVER, CONNECTIONS, MESSAGES, PROFILE)
     val preOnboardingRoutes = setOf(SPLASH, ONBOARDING, AUTH)
 }
 
 object SparkRouteGuard {
     fun resolvePostAuthRoute(profile: UserProfile?): String {
         return if (profile != null && profile.isFullyCompleted) {
-            SparkRoutes.HOME
+            SparkRoutes.DISCOVER
         } else {
             SparkRoutes.PROFILE_SETUP
         }

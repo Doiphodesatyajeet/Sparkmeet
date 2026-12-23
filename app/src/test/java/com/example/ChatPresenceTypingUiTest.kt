@@ -161,7 +161,6 @@ class ChatPresenceTypingUiTest {
                 UserProfileDetailScreen(
                     userId = partner.userId,
                     currentUser = me,
-                    allPosts = emptyList(),
                     loadUser = { staleFirestorePartner },
                     partnerPresence = livePresence,
                     isConnected = connected,
@@ -174,8 +173,7 @@ class ChatPresenceTypingUiTest {
                     onRemoveFriend = {},
                     onOpenChat = {},
                     onBlockUser = {},
-                    onReportUser = { _, _, _ -> },
-                    onToggleLike = {}
+                    onReportUser = { _, _, _ -> }
                 )
             }
         }

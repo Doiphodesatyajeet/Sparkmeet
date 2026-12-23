@@ -34,6 +34,7 @@ data class UserProfile(
     val lookingFor: String = "Friendship",
     val relationshipGoal: String = "Friendship",
     val gender: String = "",
+    val interestedIn: String = "",
     val birthDate: String = "",
     val birthday: String = "",
     val age: Int = 0,
@@ -49,16 +50,22 @@ data class UserProfile(
     val profileCompleted: Boolean = false,
     val isProfileComplete: Boolean = false,
     val hasExplicitIncompleteOnboarding: Boolean = false,
+    val onboardingStep: Int = 0,
     val connectionsCount: Int = 0,
     val postsCount: Int = 0,
     val createdAt: Long = 0L,
     val lastLogin: Long = 0L,
     val lastSeen: Long = 0L,
     val updatedAt: Long = 0L,
-    val spotlightUntil: Long = 0L
+    val spotlightUntil: Long = 0L,
+    val premiumStatus: Boolean = false,
+    val premiumType: String = ""
 ) {
+    val effectiveAge: Int?
+        get() = calculateAgeFromBirthDate(effectiveBirthDate) ?: age.takeIf { it > 0 }
+
     val displayName: String
-        get() = name.ifBlank { firstName }.ifBlank { username }.ifBlank { "Matang Connect Member" }
+        get() = name.ifBlank { firstName }.ifBlank { username }.ifBlank { "SparkMeet Member" }
 
     val primaryPhotoUrl: String
         get() = photoUrl.ifBlank { profileImage }.ifBlank { photoUrls.firstOrNull().orEmpty() }
@@ -126,7 +133,6 @@ fun isPlaceholderSparkName(rawName: String): Boolean {
     return normalized.isBlank() ||
         normalized == "spark user" ||
         normalized == "sparkmeet member" ||
-        normalized == "matang connect member" ||
         normalized == "user" ||
         normalized == "guest"
 }
@@ -233,6 +239,7 @@ fun DocumentSnapshot.toUserProfileSafe(): UserProfile? {
         lookingFor = data.readString("lookingFor").ifBlank { "Friendship" },
         relationshipGoal = data.readString("relationshipGoal").ifBlank { "Friendship" },
         gender = data.readString("gender"),
+        interestedIn = data.readString("interestedIn"),
         birthDate = data.readString("birthDate"),
         birthday = data.readString("birthday"),
         age = data.readInt("age"),
@@ -248,13 +255,16 @@ fun DocumentSnapshot.toUserProfileSafe(): UserProfile? {
         profileCompleted = eval.isCompleted,
         isProfileComplete = eval.isCompleted,
         hasExplicitIncompleteOnboarding = eval.hasExplicitIncompleteFlag,
+        onboardingStep = data.readInt("onboardingStep"),
         connectionsCount = data.readInt("connectionsCount"),
         postsCount = data.readInt("postsCount"),
         createdAt = data.readEpochMillis("createdAt"),
         lastLogin = data.readEpochMillis("lastLogin"),
         lastSeen = 0L,
         updatedAt = data.readEpochMillis("updatedAt"),
-        spotlightUntil = data.readEpochMillis("spotlightUntil")
+        spotlightUntil = data.readEpochMillis("spotlightUntil"),
+        premiumStatus = data["premiumStatus"] as? Boolean ?: false,
+        premiumType = data.readString("premiumType")
     )
 }
 
@@ -315,4 +325,150 @@ val GENDER_OPTIONS = listOf(
     "Other",
     "Prefer not to say"
 )
+
+val DATING_PREFERENCE_OPTIONS = listOf(
+    "Men",
+    "Women",
+    "Everyone"
+)
+
+const val MIN_ONBOARDING_INTERESTS = 3
+
+enum class OnboardingStep(val stepNumber: Int, val label: String) {
+    NAME(1, "Name"),
+    BIRTH_DATE(2, "Birthday"),
+    GENDER(3, "Gender"),
+    DATING_PREFERENCE(4, "Preferences"),
+    LOCATION(5, "Location"),
+    INTERESTS(6, "Interests"),
+    BIO(7, "About You"),
+    PHOTO(8, "Photo"),
+    PREVIEW(9, "Preview")
+}
+
+fun calculateAgeFromBirthDate(
+    rawBirthDate: String,
+    referenceTimeMs: Long = System.currentTimeMillis()
+): Int? {
+    val clean = rawBirthDate.trim()
+    val match = Regex("""^(\d{4})-(\d{2})-(\d{2})$""").matchEntire(clean) ?: return null
+    val year = match.groupValues[1].toIntOrNull() ?: return null
+    val month = match.groupValues[2].toIntOrNull() ?: return null
+    val day = match.groupValues[3].toIntOrNull() ?: return null
+    if (month !in 1..12 || day !in 1..31 || year < 1900) return null
+
+    val dobCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+        isLenient = false
+        clear()
+        set(year, month - 1, day, 0, 0, 0)
+    }
+    val validDob = runCatching {
+        dobCal.timeInMillis
+        dobCal.get(java.util.Calendar.YEAR) == year &&
+            dobCal.get(java.util.Calendar.MONTH) == (month - 1) &&
+            dobCal.get(java.util.Calendar.DAY_OF_MONTH) == day
+    }.getOrDefault(false)
+    if (!validDob) return null
+
+    val refCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+        timeInMillis = referenceTimeMs
+    }
+    if (dobCal.after(refCal)) return null
+
+    var age = refCal.get(java.util.Calendar.YEAR) - dobCal.get(java.util.Calendar.YEAR)
+    val refMonth = refCal.get(java.util.Calendar.MONTH)
+    val dobMonth = dobCal.get(java.util.Calendar.MONTH)
+    if (refMonth < dobMonth ||
+        (refMonth == dobMonth && refCal.get(java.util.Calendar.DAY_OF_MONTH) < dobCal.get(java.util.Calendar.DAY_OF_MONTH))
+    ) {
+        age--
+    }
+    return age.takeIf { it in 0..120 }
+}
+
+fun isAtLeast18YearsOld(
+    rawBirthDate: String,
+    referenceTimeMs: Long = System.currentTimeMillis()
+): Boolean = (calculateAgeFromBirthDate(rawBirthDate, referenceTimeMs) ?: -1) >= 18
+
+fun matchesDatingPreference(viewerPreference: String, targetGender: String): Boolean {
+    val pref = viewerPreference.trim().lowercase()
+    if (pref.isBlank() || pref == "everyone" || pref == "all" || pref == "any") {
+        return true
+    }
+    val g = targetGender.trim().lowercase()
+    return when (pref) {
+        "men", "male", "man" -> g == "male" || g == "man" || g == "m"
+        "women", "female", "woman" -> g == "female" || g == "woman" || g == "f"
+        else -> true
+    }
+}
+
+fun determineInitialOnboardingStep(profile: UserProfile): OnboardingStep {
+    val effectiveName = profile.name.ifBlank { profile.firstName }.trim()
+    val hasPostNameData = profile.onboardingStep >= 1 ||
+        profile.effectiveBirthDate.isNotBlank() ||
+        profile.age >= 18 ||
+        profile.gender.isNotBlank() ||
+        profile.interestedIn.isNotBlank() ||
+        profile.city.isNotBlank() ||
+        profile.country.isNotBlank() ||
+        profile.allInterests.isNotEmpty()
+    if (isPlaceholderSparkName(effectiveName) || effectiveName.length < 2 || !hasPostNameData) {
+        return OnboardingStep.NAME
+    }
+    if ((profile.effectiveAge ?: 0) < 18) {
+        return OnboardingStep.BIRTH_DATE
+    }
+    if (profile.gender.isBlank()) {
+        return OnboardingStep.GENDER
+    }
+    if (profile.interestedIn.isBlank()) {
+        return OnboardingStep.DATING_PREFERENCE
+    }
+    if (profile.city.isBlank() || profile.country.isBlank()) {
+        return OnboardingStep.LOCATION
+    }
+    if (profile.allInterests.size < MIN_ONBOARDING_INTERESTS) {
+        return OnboardingStep.INTERESTS
+    }
+    if (profile.onboardingStep < OnboardingStep.BIO.stepNumber && profile.effectiveBio.isBlank()) {
+        return OnboardingStep.BIO
+    }
+    if (profile.onboardingStep < OnboardingStep.PHOTO.stepNumber) {
+        return OnboardingStep.PHOTO
+    }
+    return OnboardingStep.PREVIEW
+}
+
+fun resolveAvatarPlaceholder(gender: String?): Int {
+    val g = gender?.trim()?.lowercase().orEmpty()
+    return when {
+        g == "male" || g == "m" || g == "man" -> com.example.R.drawable.ic_avatar_male
+        g == "female" || g == "f" || g == "woman" -> com.example.R.drawable.ic_avatar_female
+        else -> com.example.R.drawable.ic_avatar_neutral
+    }
+}
+
+fun UserProfile.sanitizedForPublicSearch(): UserProfile {
+    val resolvedAge = effectiveAge ?: 0
+    return copy(
+        email = "",
+        birthDate = "",
+        birthday = "",
+        age = resolvedAge
+    )
+}
+
+fun matchesExactUsernameOrUserId(user: UserProfile, rawQuery: String): Boolean {
+    val trimmed = rawQuery.trim()
+    if (trimmed.isBlank()) return false
+    val matchesId = !trimmed.startsWith("@") && user.userId == trimmed
+    val strippedHandle = trimmed.removePrefix("@").trim().lowercase()
+    val userHandle = user.username.trim().removePrefix("@").lowercase()
+    val matchesUsername = strippedHandle.isNotBlank() &&
+        userHandle.isNotBlank() &&
+        userHandle == strippedHandle
+    return matchesId || matchesUsername
+}
 

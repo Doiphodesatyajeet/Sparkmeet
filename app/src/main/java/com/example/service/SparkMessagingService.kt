@@ -150,7 +150,7 @@ class SparkMessagingService : FirebaseMessagingService() {
 
         val senderName = remoteMessage.data["senderName"]
             ?: remoteMessage.data["actorName"]
-            ?: "Matang Connect"
+            ?: "SparkMeet"
         val title = remoteMessage.notification?.title
             ?: remoteMessage.data["title"]
             ?: when (type.uppercase()) {
@@ -158,14 +158,14 @@ class SparkMessagingService : FirebaseMessagingService() {
                 "REQUEST_ACCEPTED" -> "Friend Request Accepted"
                 "POST_LIKE" -> "New Post Like"
                 "POST_COMMENT" -> "New Comment"
-                else -> if (senderName != "Matang Connect") "Message from $senderName" else "Matang Connect"
+                else -> if (senderName != "SparkMeet") "Message from $senderName" else "SparkMeet"
             }
 
         val body = remoteMessage.notification?.body
             ?: remoteMessage.data["body"]
             ?: remoteMessage.data["messageText"]
             ?: remoteMessage.data["text"]
-            ?: "You have a new message on Matang Connect"
+            ?: "You have a new message on SparkMeet"
 
         SparkNotificationHelper.showNotification(
             context = this,

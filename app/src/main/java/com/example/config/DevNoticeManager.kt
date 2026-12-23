@@ -222,7 +222,7 @@ class DevNoticeManager(
         const val KEY_ENABLED = "dev_notice_enabled"
         const val KEY_TITLE = "dev_notice_title"
         const val KEY_MESSAGE = "dev_notice_message"
-        const val DEFAULT_TITLE = "We're Making Matang Connect Better!"
+        const val DEFAULT_TITLE = "We're Making SparkMeet Better!"
         const val DEFAULT_MESSAGE = "We're working on improvements to give you a better experience. Thank you for being with us!"
     }
 }

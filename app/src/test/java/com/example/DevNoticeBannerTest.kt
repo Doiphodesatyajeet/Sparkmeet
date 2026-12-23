@@ -69,7 +69,7 @@ class DevNoticeBannerTest {
         val fakeRemote = FakeRemoteSource(
             fetched = DevNoticeValues(
                 isEnabled = true,
-                title = "We're Making Matang Connect Better!",
+                title = "We're Making SparkMeet Better!",
                 message = "We're working on improvements to give you a better experience. Thank you for being with us!"
             )
         )
@@ -88,7 +88,7 @@ class DevNoticeBannerTest {
         composeTestRule.onNodeWithTag("dev_notice_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dev_notice_title")
             .assertIsDisplayed()
-            .assertTextEquals("We're Making Matang Connect Better!")
+            .assertTextEquals("We're Making SparkMeet Better!")
         composeTestRule.onNodeWithTag("dev_notice_message")
             .assertIsDisplayed()
             .assertTextEquals("We're working on improvements to give you a better experience. Thank you for being with us!")
@@ -99,7 +99,7 @@ class DevNoticeBannerTest {
         val fakeRemote = FakeRemoteSource(
             fetched = DevNoticeValues(
                 isEnabled = false,
-                title = "We're Making Matang Connect Better!",
+                title = "We're Making SparkMeet Better!",
                 message = "We're working on improvements to give you a better experience. Thank you for being with us!"
             )
         )
@@ -123,7 +123,7 @@ class DevNoticeBannerTest {
         val fakeRemote = FakeRemoteSource(
             fetched = DevNoticeValues(
                 isEnabled = true,
-                title = "We're Making Matang Connect Better!",
+                title = "We're Making SparkMeet Better!",
                 message = "Initial notice body"
             )
         )
@@ -138,18 +138,18 @@ class DevNoticeBannerTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("dev_notice_title").assertTextEquals("We're Making Matang Connect Better!")
+        composeTestRule.onNodeWithTag("dev_notice_title").assertTextEquals("We're Making SparkMeet Better!")
         composeTestRule.onNodeWithTag("dev_notice_message").assertTextEquals("Initial notice body")
 
         fakeRemote.fetched = DevNoticeValues(
             isEnabled = true,
-            title = "Matang Connect Update in Progress",
+            title = "SparkMeet Update in Progress",
             message = "Matching speed and call stability improvements are rolling out."
         )
         manager.refresh()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("dev_notice_title").assertTextEquals("Matang Connect Update in Progress")
+        composeTestRule.onNodeWithTag("dev_notice_title").assertTextEquals("SparkMeet Update in Progress")
         composeTestRule.onNodeWithTag("dev_notice_message")
             .assertTextEquals("Matching speed and call stability improvements are rolling out.")
     }
@@ -159,7 +159,7 @@ class DevNoticeBannerTest {
         val fakeRemote = FakeRemoteSource(
             fetched = DevNoticeValues(
                 isEnabled = true,
-                title = "We're Making Matang Connect Better!",
+                title = "We're Making SparkMeet Better!",
                 message = "We're working on improvements to give you a better experience. Thank you for being with us!"
             )
         )
@@ -222,7 +222,7 @@ class DevNoticeBannerTest {
 
         assertFalse(current.isEnabled)
         assertFalse(fetched.isEnabled)
-        assertEquals("We're Making Matang Connect Better!", fetched.title)
+        assertEquals("We're Making SparkMeet Better!", fetched.title)
         assertEquals(
             "We're working on improvements to give you a better experience. Thank you for being with us!",
             fetched.message

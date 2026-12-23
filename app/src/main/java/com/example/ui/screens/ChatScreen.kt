@@ -5,6 +5,7 @@ import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Image
@@ -46,7 +48,17 @@ import com.example.ui.components.FullScreenImageDialog
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.ReportContentDialog
 import com.example.ui.components.SparkMeetDialogTitle
+import com.example.ui.components.SparkPremiumBadgeChip
+import com.example.ui.theme.BorderColor
+import com.example.ui.theme.CardBackground
 import com.example.ui.theme.OnlineGreen
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryGold
+import com.example.ui.theme.PrimaryText
+import com.example.ui.theme.SecondaryBackground
+import com.example.ui.theme.SecondaryGold
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftGold
 import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -70,7 +82,10 @@ fun ChatScreen(
     onBlockUser: () -> Unit,
     onReportUser: (String, String) -> Unit,
     partnerPresence: UserPresence = UserPresence(isOnline = partner?.isOnline == true),
-    onDraftChanged: (String) -> Unit = { onTypingChanged(it.isNotBlank()) }
+    onDraftChanged: (String) -> Unit = { onTypingChanged(it.isNotBlank()) },
+    isPremium: Boolean = false,
+    remainingMessages: Int? = null,
+    onUpgradePrompt: (() -> Unit)? = null
 ) {
     var draft by remember(partnerId) { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
@@ -162,114 +177,139 @@ fun ChatScreen(
     }
 
     Scaffold(
+        containerColor = PrimaryBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                modifier = Modifier.testTag("chat_topbar"),
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.minimumInteractiveComponentSize()) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onOpenPartnerProfile(partnerId) }
-                    ) {
-                        ProfileAvatar(
-                            photoUrl = partner?.primaryPhotoUrl,
-                            contentDescription = partner?.displayName ?: "Friend",
-                            size = 38.dp,
-                            showOnlineBadge = true,
-                            isOnline = partnerPresence.isOnline
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = partner?.displayName ?: "Matang Connect Friend",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("chat_partner_name")
-                            )
-                            val statusText = when {
-                                isPartnerTyping -> stringResource(R.string.chat_status_typing)
-                                partnerPresence.isOnline -> stringResource(R.string.chat_status_online)
-                                else -> stringResource(R.string.chat_status_offline)
-                            }
-                            val statusColor = when {
-                                isPartnerTyping -> MaterialTheme.colorScheme.primary
-                                partnerPresence.isOnline -> OnlineGreen
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = if (isPartnerTyping || partnerPresence.isOnline) {
-                                    FontWeight.Medium
-                                } else {
-                                    FontWeight.Normal
-                                },
-                                color = statusColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("chat_partner_status")
-                            )
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = SecondaryBackground,
+                        titleContentColor = PrimaryText,
+                        navigationIconContentColor = SecondaryGold,
+                        actionIconContentColor = SecondaryGold
+                    ),
+                    modifier = Modifier.testTag("chat_topbar"),
+                    navigationIcon = {
+                        IconButton(onClick = onBack, modifier = Modifier.minimumInteractiveComponentSize()) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
-                    }
-                },
-                actions = {
-                    Box {
-                        IconButton(
-                            onClick = { menuOpen = true },
-                            modifier = Modifier.minimumInteractiveComponentSize()
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenPartnerProfile(partnerId) }
                         ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Chat options")
+                            ProfileAvatar(
+                                photoUrl = partner?.primaryPhotoUrl,
+                                contentDescription = partner?.displayName ?: "Match",
+                                size = 40.dp,
+                                showOnlineBadge = true,
+                                isOnline = partnerPresence.isOnline,
+                                gender = partner?.gender
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = partner?.displayName ?: "SparkMeet Match",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = PrimaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .testTag("chat_partner_name")
+                                    )
+                                    if (partner?.isPremium == true || partner?.premiumStatus == true) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        SparkPremiumBadgeChip(label = "VIP")
+                                    }
+                                }
+                                val statusText = when {
+                                    isPartnerTyping -> stringResource(R.string.chat_status_typing)
+                                    partnerPresence.isOnline -> stringResource(R.string.chat_status_online)
+                                    else -> stringResource(R.string.chat_status_offline)
+                                }
+                                val statusColor = when {
+                                    isPartnerTyping -> SecondaryGold
+                                    partnerPresence.isOnline -> OnlineGreen
+                                    else -> SecondaryText
+                                }
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (isPartnerTyping || partnerPresence.isOnline) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    color = statusColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("chat_partner_status")
+                                )
+                            }
                         }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("View Profile") },
-                                onClick = {
-                                    menuOpen = false
-                                    onOpenPartnerProfile(partnerId)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Report Member") },
-                                leadingIcon = { Icon(Icons.Outlined.Flag, contentDescription = null) },
-                                onClick = {
-                                    menuOpen = false
-                                    showReportDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Block Member", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                },
-                                onClick = {
-                                    menuOpen = false
-                                    showBlockDialog = true
-                                }
-                            )
+                    },
+                    actions = {
+                        Box {
+                            IconButton(
+                                onClick = { menuOpen = true },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Chat options")
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                containerColor = CardBackground
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("View Profile", color = PrimaryText) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onOpenPartnerProfile(partnerId)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Report Member", color = PrimaryText) },
+                                    leadingIcon = { Icon(Icons.Outlined.Flag, contentDescription = null, tint = SecondaryGold) },
+                                    onClick = {
+                                        menuOpen = false
+                                        showReportDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Block Member", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        showBlockDialog = true
+                                    }
+                                )
+                            }
                         }
                     }
-                }
-            )
+                )
+                HorizontalDivider(color = BorderColor, thickness = 1.dp)
+            }
         },
         modifier = Modifier.testTag("chat_screen")
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(PrimaryBackground)
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
         ) {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .weight(1f)
@@ -291,16 +331,13 @@ fun ChatScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(
-                                topStart = 18.dp,
-                                topEnd = 18.dp,
-                                bottomStart = if (isMine) 18.dp else 4.dp,
-                                bottomEnd = if (isMine) 4.dp else 18.dp
+                                topStart = 20.dp,
+                                topEnd = 20.dp,
+                                bottomStart = if (isMine) 20.dp else 4.dp,
+                                bottomEnd = if (isMine) 4.dp else 20.dp
                             ),
-                            color = if (isMine) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
+                            color = if (isMine) PrimaryGold else CardBackground,
+                            border = if (isMine) null else BorderStroke(1.dp, BorderColor),
                             modifier = Modifier
                                 .widthIn(max = 290.dp)
                                 .combinedClickable(
@@ -331,9 +368,10 @@ fun ChatScreen(
                                 if (msg.isUnsent || msg.type == MessageType.TEXT || (msg.messageText.isNotBlank() && msg.messageText != "Sent a photo")) {
                                     Text(
                                         text = if (msg.isUnsent) "This message was unsent" else msg.messageText,
-                                        color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (isMine) PrimaryBackground else PrimaryText,
                                         fontStyle = if (msg.isUnsent) FontStyle.Italic else FontStyle.Normal,
                                         style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isMine) FontWeight.Medium else FontWeight.Normal,
                                         modifier = Modifier.testTag("chat_message_text_${msg.messageId}")
                                     )
                                 }
@@ -352,7 +390,7 @@ fun ChatScreen(
                                     Text(
                                         text = timeLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = (if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.75f),
+                                        color = (if (isMine) PrimaryBackground else SecondaryText).copy(alpha = 0.78f),
                                         modifier = Modifier.testTag("chat_message_time_${msg.messageId}")
                                     )
                                     if (isMine && !msg.isUnsent) {
@@ -361,9 +399,9 @@ fun ChatScreen(
                                             imageVector = Icons.Default.DoneAll,
                                             contentDescription = if (msg.isRead) "Read" else "Sent",
                                             tint = if (msg.isRead) {
-                                                MaterialTheme.colorScheme.onPrimary
+                                                PrimaryBackground
                                             } else {
-                                                MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.6f)
+                                                PrimaryBackground.copy(alpha = 0.58f)
                                             },
                                             modifier = Modifier.size(14.dp)
                                         )
@@ -376,81 +414,148 @@ fun ChatScreen(
             }
 
             if (isSendingMedia) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    color = SecondaryGold,
+                    trackColor = CardBackground,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Surface(
-                tonalElevation = 3.dp,
-                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                color = SecondaryBackground,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("chat_composer_bar")
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(
-                            WindowInsets.ime
-                                .union(WindowInsets.navigationBars)
-                                .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
-                        )
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                Column {
+                    HorizontalDivider(color = BorderColor, thickness = 1.dp)
+                    if (!isPremium && remainingMessages != null) {
+                        val isOutOfMessages = remainingMessages <= 0
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(CardBackground)
+                                .let { base ->
+                                    if (onUpgradePrompt != null) {
+                                        base.clickable(onClick = onUpgradePrompt)
+                                    } else base
+                                }
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("chat_quota_badge")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.WorkspacePremium,
+                                    contentDescription = null,
+                                    tint = SecondaryGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isOutOfMessages) {
+                                        "Daily message limit reached (0 left)"
+                                    } else {
+                                        "$remainingMessages free messages left today"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isOutOfMessages) SoftGold else SecondaryText
+                                )
+                            }
+                            if (onUpgradePrompt != null) {
+                                Text(
+                                    text = if (isOutOfMessages) "Unlock" else "Unlimited",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SecondaryGold
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = BorderColor.copy(alpha = 0.6f), thickness = 1.dp)
+                    }
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("chat_composer_row")
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                    IconButton(
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            .windowInsetsPadding(
+                                WindowInsets.ime
+                                    .union(WindowInsets.navigationBars)
+                                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
                             )
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("chat_attach_photo")
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Image,
-                            contentDescription = "Send photo",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = {
-                            draft = it
-                            onDraftChanged(it)
-                        },
-                        placeholder = { Text("Message...") },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("chat_message_input")
-                    )
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    FilledIconButton(
-                        onClick = {
-                            val text = draft.trim()
-                            if (text.isNotEmpty()) {
-                                onSendText(text)
-                                draft = ""
-                                onDraftChanged("")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_composer_row")
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_attach_photo")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Image,
+                                    contentDescription = "Send photo",
+                                    tint = SecondaryGold
+                                )
                             }
-                        },
-                        enabled = draft.isNotBlank(),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("chat_send_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
-                    }
+
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = {
+                                    draft = it
+                                    onDraftChanged(it)
+                                },
+                                placeholder = { Text("Message...", color = SecondaryText) },
+                                maxLines = 4,
+                                shape = RoundedCornerShape(22.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = CardBackground,
+                                    unfocusedContainerColor = CardBackground,
+                                    focusedBorderColor = SecondaryGold,
+                                    unfocusedBorderColor = BorderColor,
+                                    focusedTextColor = PrimaryText,
+                                    unfocusedTextColor = PrimaryText
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chat_message_input")
+                            )
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            FilledIconButton(
+                                onClick = {
+                                    val text = draft.trim()
+                                    if (text.isNotEmpty()) {
+                                        onSendText(text)
+                                        draft = ""
+                                        onDraftChanged("")
+                                    }
+                                },
+                                enabled = draft.isNotBlank(),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = PrimaryGold,
+                                    contentColor = PrimaryBackground,
+                                    disabledContainerColor = CardBackground,
+                                    disabledContentColor = SecondaryText
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_send_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                            }
+                        }
                     }
                 }
             }
@@ -460,6 +565,7 @@ fun ChatScreen(
     selectedMsgForMenu?.let { msg ->
         AlertDialog(
             onDismissRequest = { selectedMsgForMenu = null },
+            containerColor = SecondaryBackground,
             title = { SparkMeetDialogTitle(title = "Message Options") },
             text = {
                 Column {
@@ -471,7 +577,7 @@ fun ChatScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Unsend for everyone")
+                            Text("Unsend for everyone", color = SecondaryGold)
                         }
                     }
                     TextButton(
@@ -509,8 +615,9 @@ fun ChatScreen(
     if (showBlockDialog) {
         AlertDialog(
             onDismissRequest = { showBlockDialog = false },
+            containerColor = SecondaryBackground,
             title = { SparkMeetDialogTitle(title = "Block ${partner?.displayName ?: "Member"}?") },
-            text = { Text("You will no longer receive messages or friend requests from them.") },
+            text = { Text("You will no longer receive messages or match requests from them.", color = SecondaryText) },
             confirmButton = {
                 Button(
                     onClick = {

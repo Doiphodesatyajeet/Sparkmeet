@@ -62,7 +62,7 @@ class ChatScreenKeyboardLayoutTest {
                 conversationId = "user_me_user_partner",
                 senderId = if (fromMe) currentUser.userId else partnerUser.userId,
                 receiverId = if (fromMe) partnerUser.userId else currentUser.userId,
-                messageText = "Hello message #$idx in Matang Connect chat",
+                messageText = "Hello message #$idx in SparkMeet chat",
                 timestamp = baseTime + idx * 60_000L,
                 type = MessageType.TEXT,
                 isDelivered = true,

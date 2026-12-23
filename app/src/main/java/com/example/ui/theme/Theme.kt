@@ -3,70 +3,75 @@ package com.example.ui.theme
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.data.model.PremiumThemeStyle
 
-private val DarkColorScheme = darkColorScheme(
-    primary = BrandPurpleBright,
-    onPrimary = Color.White,
-    primaryContainer = BrandPurpleDeep,
-    onPrimaryContainer = Color(0xFFEDE9FE),
-    secondary = BrandPurpleSoft,
-    onSecondary = Color(0xFF1E1038),
-    secondaryContainer = DarkSurfaceVariant,
-    onSecondaryContainer = TextPrimaryDark,
-    tertiary = SparkAmber,
-    onTertiary = Color.Black,
-    background = DarkBackground,
-    onBackground = TextPrimaryDark,
-    surface = DarkSurface,
-    onSurface = TextPrimaryDark,
-    surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = TextSecondaryDark,
-    surfaceContainerLowest = DarkBackground,
-    surfaceContainerLow = DarkSurface,
-    surfaceContainer = DarkSurfaceContainer,
-    surfaceContainerHigh = DarkSurfaceVariant,
-    outline = DarkOutline,
-    outlineVariant = DarkOutline.copy(alpha = 0.6f),
-    error = PassRed,
-    onError = Color.White
-)
-
-private val LightColorScheme = lightColorScheme(
-    primary = BrandPurple,
-    onPrimary = Color.White,
-    primaryContainer = LightSurfaceVariant,
-    onPrimaryContainer = BrandPurpleDeep,
-    secondary = BrandVioletAccent,
-    onSecondary = Color.White,
-    secondaryContainer = LightSurfaceContainer,
-    onSecondaryContainer = BrandPurpleDeep,
-    tertiary = SparkAmber,
-    onTertiary = Color.Black,
-    background = LightBackground,
-    onBackground = TextPrimaryLight,
-    surface = LightSurface,
-    onSurface = TextPrimaryLight,
-    surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = TextSecondaryLight,
-    surfaceContainerLowest = LightSurface,
-    surfaceContainerLow = LightSurfaceContainer,
-    surfaceContainer = LightSurfaceVariant,
-    surfaceContainerHigh = Color(0xFFECE4FD),
-    outline = LightOutline,
-    outlineVariant = LightOutline.copy(alpha = 0.7f),
+private val LuxuryGoldColorScheme = darkColorScheme(
+    primary = PrimaryGold,
+    onPrimary = Color(0xFF080808),
+    primaryContainer = ElevatedSurface,
+    onPrimaryContainer = SecondaryGold,
+    secondary = SecondaryGold,
+    onSecondary = Color(0xFF080808),
+    secondaryContainer = CardBackground,
+    onSecondaryContainer = PrimaryText,
+    tertiary = RomanticAccent,
+    onTertiary = PrimaryText,
+    background = PrimaryBackground,
+    onBackground = PrimaryText,
+    surface = SecondaryBackground,
+    onSurface = PrimaryText,
+    surfaceVariant = CardBackground,
+    onSurfaceVariant = SecondaryText,
+    surfaceContainerLowest = PrimaryBackground,
+    surfaceContainerLow = SecondaryBackground,
+    surfaceContainer = CardBackground,
+    surfaceContainerHigh = ElevatedSurface,
+    outline = BorderColor,
+    outlineVariant = BorderColor.copy(alpha = 0.6f),
     error = ErrorRed,
     onError = Color.White
 )
+
+private val ImperialEmeraldColorScheme = LuxuryGoldColorScheme.copy(
+    primaryContainer = Color(0xFF10241D),
+    onPrimaryContainer = Color(0xFFA7F3D0),
+    tertiary = Color(0xFF10B981),
+    outline = Color(0xFF28473B)
+)
+
+private val RoyalBurgundyColorScheme = LuxuryGoldColorScheme.copy(
+    primaryContainer = Color(0xFF2B121B),
+    onPrimaryContainer = Color(0xFFFBCFE8),
+    tertiary = Color(0xFFB83256),
+    outline = Color(0xFF4D2634)
+)
+
+private val MidnightSapphireColorScheme = LuxuryGoldColorScheme.copy(
+    primaryContainer = Color(0xFF101C2E),
+    onPrimaryContainer = Color(0xFFBFDBFE),
+    tertiary = Color(0xFF3B82F6),
+    outline = Color(0xFF263B59)
+)
+
+fun resolveSparkColorScheme(
+    premiumThemeStyle: PremiumThemeStyle,
+    isPremiumActive: Boolean
+): ColorScheme {
+    if (!isPremiumActive) return LuxuryGoldColorScheme
+    return when (premiumThemeStyle) {
+        PremiumThemeStyle.OBSIDIAN_GOLD -> LuxuryGoldColorScheme
+        PremiumThemeStyle.IMPERIAL_EMERALD -> ImperialEmeraldColorScheme
+        PremiumThemeStyle.ROYAL_BURGUNDY -> RoyalBurgundyColorScheme
+        PremiumThemeStyle.MIDNIGHT_SAPPHIRE -> MidnightSapphireColorScheme
+    }
+}
 
 val SparkShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
@@ -78,21 +83,14 @@ val SparkShapes = Shapes(
 
 @Composable
 fun SparkMeetTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     dynamicColor: Boolean = false,
+    premiumThemeStyle: PremiumThemeStyle = PremiumThemeStyle.OBSIDIAN_GOLD,
+    isPremiumActive: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = resolveSparkColorScheme(premiumThemeStyle, isPremiumActive),
         typography = Typography,
         shapes = SparkShapes,
         content = content

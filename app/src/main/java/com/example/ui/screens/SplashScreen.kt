@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -19,6 +20,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.components.SparkMeetLogoBadge
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryGold
+import com.example.ui.theme.SecondaryGold
+import com.example.ui.theme.SecondaryText
 import kotlinx.coroutines.delay
 
 @Composable
@@ -28,10 +33,10 @@ fun SplashScreen(
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "splash_pulse")
     val logoScale by infiniteTransition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.06f,
+        initialValue = 0.95f,
+        targetValue = 1.05f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = FastOutSlowInEasing),
+            animation = tween(1100, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "logo_scale"
@@ -39,7 +44,7 @@ fun SplashScreen(
 
     LaunchedEffect(isAuthCheckCompleted) {
         if (isAuthCheckCompleted) {
-            delay(900L)
+            delay(350L)
             onContinue()
         }
     }
@@ -48,23 +53,31 @@ fun SplashScreen(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    )
-                )
-            )
+            .background(PrimaryBackground)
             .testTag("splash_screen")
     ) {
+        // Subtle radial champagne glow behind the interlocking hearts emblem
+        Box(
+            modifier = Modifier
+                .size(280.dp)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            PrimaryGold.copy(alpha = 0.16f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             SparkMeetLogoBadge(
-                size = 112.dp,
-                contentDescription = "Matang Connect Logo",
+                size = 118.dp,
+                cornerRadius = 32.dp,
+                contentDescription = "SparkMeet Logo",
                 modifier = Modifier.scale(logoScale)
             )
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(26.dp))
             Text(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.displaySmall,
@@ -75,9 +88,21 @@ fun SplashScreen(
             Text(
                 text = stringResource(R.string.tagline_social),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Medium
+                color = SecondaryGold,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.4.sp
             )
         }
+
+        Text(
+            text = "PRIVATE DATING • GENUINE MATCHES",
+            style = MaterialTheme.typography.labelSmall,
+            color = SecondaryText.copy(alpha = 0.7f),
+            letterSpacing = 1.6.sp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 28.dp)
+        )
     }
 }

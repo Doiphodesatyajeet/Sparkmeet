@@ -192,7 +192,7 @@ class PlayBillingCoordinator(
 
         if (matchingPurchases.isEmpty()) {
             onEntitlementUpdated()
-            val msg = "No active Play Store subscription found for Matang Connect."
+            val msg = "No active Play Store subscription found for SparkMeet."
             _purchaseState.value = PurchaseFlowState.Error(msg)
             return Result.failure(IllegalStateException(msg))
         }
@@ -232,7 +232,7 @@ class PlayBillingCoordinator(
         onEntitlementUpdated()
 
         return if (verifiedCount > 0) {
-            val msg = "Matang Connect Premium restored successfully!"
+            val msg = "SparkMeet Premium restored successfully!"
             _purchaseState.value = PurchaseFlowState.Success(msg)
             Result.success(msg)
         } else {
@@ -256,7 +256,7 @@ class PlayBillingCoordinator(
                     when (purchase.purchaseState) {
                         Purchase.PurchaseState.PENDING -> {
                             _purchaseState.value = PurchaseFlowState.Pending(
-                                "Payment is pending confirmation. Matang Connect Premium will activate automatically once payment clears."
+                                "Payment is pending confirmation. SparkMeet Premium will activate automatically once payment clears."
                             )
                         }
                         Purchase.PurchaseState.PURCHASED -> {
@@ -273,7 +273,7 @@ class PlayBillingCoordinator(
                                         }
                                         onEntitlementUpdated()
                                         _purchaseState.value = PurchaseFlowState.Success(
-                                            "Welcome to Matang Connect Premium!"
+                                            "Welcome to SparkMeet Premium!"
                                         )
                                     } else {
                                         _purchaseState.value = PurchaseFlowState.Error(
@@ -317,34 +317,55 @@ class PlayBillingCoordinator(
     }
 
     companion object {
-        fun defaultPlanOptions(): List<PremiumPlanOption> = listOf(
-            PremiumPlanOption(plan = PremiumPlanDuration.MONTHLY),
-            PremiumPlanOption(plan = PremiumPlanDuration.QUARTERLY),
-            PremiumPlanOption(plan = PremiumPlanDuration.YEARLY)
-        )
+        fun defaultPlanOptions(
+            countryCode: String? = java.util.Locale.getDefault().country
+        ): List<PremiumPlanOption> {
+            val indiaFallback = countryCode.equals("IN", ignoreCase = true)
+            return PremiumPlanDuration.entries.map { plan ->
+                PremiumPlanOption(
+                    plan = plan,
+                    formattedPrice = if (indiaFallback) {
+                        plan.fallbackPriceDisplay
+                    } else {
+                        BillingConstants.UNAVAILABLE_PRICE_LABEL
+                    },
+                    billingPeriodLabel = if (indiaFallback) plan.fallbackPeriodLabel else "",
+                    isPriceUnavailable = !indiaFallback
+                )
+            }
+        }
 
         /**
          * Maps Play Store `ProductDetails` for "sparkmeet_premium" to Monthly/Quarterly/Yearly
          * options purely by Play Billing ISO-8601 billingPeriod (`P1M`, `P3M`, `P1Y`) without
          * hardcoding unverified Base Plan IDs.
          */
-        fun mapOffersFromProductDetails(productDetails: ProductDetails?): List<PremiumPlanOption> {
-            if (productDetails == null) return defaultPlanOptions()
+        fun mapOffersFromProductDetails(
+            productDetails: ProductDetails?,
+            countryCode: String? = java.util.Locale.getDefault().country
+        ): List<PremiumPlanOption> {
+            if (productDetails == null) return defaultPlanOptions(countryCode)
             val offers = productDetails.subscriptionOfferDetails.orEmpty()
+            val indiaFallback = countryCode.equals("IN", ignoreCase = true)
             return PremiumPlanDuration.entries.map { plan ->
                 val matchingOffer = selectOfferForBillingPeriod(offers, plan.billingPeriodIso)
                 val matchingPhase = matchingOffer?.pricingPhases?.pricingPhaseList?.firstOrNull {
                     it.billingPeriod.equals(plan.billingPeriodIso, ignoreCase = true)
                 } ?: matchingOffer?.pricingPhases?.pricingPhaseList?.lastOrNull()
+                val livePrice = matchingPhase?.formattedPrice?.takeIf { it.isNotBlank() }
 
                 PremiumPlanOption(
                     plan = plan,
                     productId = productDetails.productId,
                     basePlanId = matchingOffer?.basePlanId,
                     offerToken = matchingOffer?.offerToken,
-                    formattedPrice = matchingPhase?.formattedPrice?.takeIf { it.isNotBlank() }
-                        ?: plan.fallbackPriceDisplay,
-                    billingPeriodLabel = plan.fallbackPeriodLabel
+                    formattedPrice = when {
+                        livePrice != null -> livePrice
+                        indiaFallback -> plan.fallbackPriceDisplay
+                        else -> BillingConstants.UNAVAILABLE_PRICE_LABEL
+                    },
+                    billingPeriodLabel = if (livePrice != null || indiaFallback) plan.fallbackPeriodLabel else "",
+                    isPriceUnavailable = livePrice == null && !indiaFallback
                 )
             }
         }
@@ -482,7 +503,7 @@ class PlayBillingClientBackend(
             .firstOrNull { it.plan == plan }
         val offerToken = matchedOption?.offerToken
             ?: return BillingLaunchOutcome.Unavailable(
-                "The ${plan.title} (${plan.fallbackPriceDisplay}) base plan for '${BillingConstants.PREMIUM_PRODUCT_ID}' is not yet configured in Google Play Console."
+                "The ${plan.title} base plan for '${BillingConstants.PREMIUM_PRODUCT_ID}' is not yet configured in Google Play Console."
             )
 
         val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()

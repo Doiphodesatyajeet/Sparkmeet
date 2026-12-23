@@ -34,16 +34,16 @@ import java.io.FileOutputStream
 
 object WelcomeCardGenerator {
 
-    const val APP_NAME = "Matang Connect"
+    const val APP_NAME = "SparkMeet"
     const val TAGLINE = "आपला समाज, आपली ओळख"
     const val COMMUNITY_MESSAGE = "समाज से जुड़ें, आगे बढ़ें!"
-    const val CTA_LABEL = "Join Matang Connect"
+    const val CTA_LABEL = "Join SparkMeet"
     const val PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.aistudio.sparkmeet.app"
 
     private const val CARD_WIDTH = 1080
     private const val CARD_HEIGHT = 1350
     private const val CACHE_DIR_NAME = "welcome_cards"
-    private const val CARD_FILE_NAME = "matang_connect_welcome_card.png"
+    private const val CARD_FILE_NAME = "sparkmeet_welcome_card.png"
 
     fun buildWelcomeShareMessage(profile: UserProfile): String {
         val fullName = profile.displayName
@@ -154,7 +154,7 @@ object WelcomeCardGenerator {
         canvas.drawCircle(cardRight - 60f, cardTop + 80f, 190f, decorPaint)
         canvas.drawCircle(cardLeft + 50f, headerBottom - 40f, 140f, decorPaint)
 
-        // Brand emblem box + "Matang Connect" + Tagline in header
+        // Brand emblem box + "SparkMeet" + Tagline in header
         val badgeSize = 84f
         val brandTopY = cardTop + 78f
         val headerCenterX = CARD_WIDTH / 2f
@@ -177,9 +177,8 @@ object WelcomeCardGenerator {
         canvas.drawRoundRect(badgeRect, 24f, 24f, badgePaint)
         canvas.drawRoundRect(badgeRect, 24f, 24f, badgeStrokePaint)
 
-        ContextCompat.getDrawable(context, R.drawable.img_matang_connect_mark_white)?.let { mark ->
+        ContextCompat.getDrawable(context, R.drawable.img_sparkmeet_logo)?.let { mark ->
             val pad = 16
-            mark.colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
             mark.setBounds(
                 (badgeRect.left + pad).toInt(),
                 (badgeRect.top + pad).toInt(),
@@ -337,7 +336,7 @@ object WelcomeCardGenerator {
         )
         cursorY += 174f
 
-        // Call to Action Pill: "Join Matang Connect"
+        // Call to Action Pill: "Join SparkMeet"
         val ctaRect = RectF(
             cardLeft + 120f,
             cursorY,
@@ -486,7 +485,7 @@ object WelcomeCardGenerator {
             putExtra(Intent.EXTRA_STREAM, cardUri)
             putExtra(Intent.EXTRA_TEXT, shareText)
             putExtra(Intent.EXTRA_SUBJECT, "$APP_NAME — $TAGLINE")
-            clipData = ClipData.newRawUri("Matang Connect Welcome Card", cardUri)
+            clipData = ClipData.newRawUri("SparkMeet Welcome Card", cardUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return Intent.createChooser(sendIntent, "Share your $APP_NAME Welcome Card").apply {

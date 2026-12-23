@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
@@ -22,13 +23,31 @@ private const val TAG = "BannerAdView"
 @Composable
 fun AdaptiveBannerAdView(
     isPremium: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isAdAllowed: Boolean = !isPremium
 ) {
-    if (isPremium) return
-
     val context = LocalContext.current
+    val adMobManager = remember(context) { AdMobManager.getInstance(context) }
+    val entitlementStatus by adMobManager.entitlementStatusFlow.collectAsStateWithLifecycle()
+    val canDisplayAd = !isPremium && isAdAllowed && entitlementStatus == AdEntitlementStatus.FREE
+
     var adViewInstance by remember { mutableStateOf<AdView?>(null) }
     var isAdLoaded by remember { mutableStateOf(false) }
+
+    DisposableEffect(canDisplayAd) {
+        if (!canDisplayAd) {
+            try {
+                adViewInstance?.destroy()
+                adViewInstance = null
+                isAdLoaded = false
+            } catch (e: Exception) {
+                Log.e(TAG, "Error destroying Banner AdView on entitlement change", e)
+            }
+        }
+        onDispose {}
+    }
+
+    if (!canDisplayAd) return
 
     val displayMetrics = context.resources.displayMetrics
     val adWidthPixels = displayMetrics.widthPixels
@@ -106,7 +125,9 @@ fun AdaptiveBannerAdView(
                         }
                     }
                     try {
-                        loadAd(AdRequest.Builder().build())
+                        if (adMobManager.isAdLoadingAllowed() && !isPremium) {
+                            loadAd(AdRequest.Builder().build())
+                        }
                     } catch (e: Exception) {
                         Log.e(TAG, "Exception loading banner ad", e)
                     }
@@ -114,7 +135,7 @@ fun AdaptiveBannerAdView(
                 }
             },
             update = { adView ->
-                if (isPremium) {
+                if (!canDisplayAd) {
                     try {
                         adView.destroy()
                     } catch (e: Exception) {

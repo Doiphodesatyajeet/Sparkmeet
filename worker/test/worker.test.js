@@ -5,6 +5,7 @@
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import worker from "../src/index.js";
 import {
   _setJwksFetcherForTesting,
@@ -14,6 +15,7 @@ import { _setFirestoreDriverForTesting } from "../src/firestore.js";
 import {
   _setCustomPlayVerifierForTesting,
   _setCustomPlayAcknowledgerForTesting,
+  _setCustomGoogleOidcJwksFetcherForTesting,
   _clearBillingRateLimitForTesting,
 } from "../src/billing.js";
 import { _setCustomAdmobKeyFetcherForTesting } from "../src/admob.js";
@@ -145,6 +147,7 @@ describe("Cloudflare Worker Backend Tests", () => {
     _setFirestoreDriverForTesting(null);
     _setCustomPlayVerifierForTesting(null);
     _setCustomPlayAcknowledgerForTesting(null);
+    _setCustomGoogleOidcJwksFetcherForTesting(null);
     _setCustomAdmobKeyFetcherForTesting(null);
   });
 
@@ -414,11 +417,47 @@ describe("Cloudflare Worker Backend Tests", () => {
       exp: nowSec + 3600,
     });
 
+    // Active Premium user (Alice from Test 5) MUST be blocked from Rewarded Ad sessions (100% Ad-Free)
+    const premiumBlockedReq = new Request("http://localhost/api/v1/createRewardedAdSession", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${aliceToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ purpose: "SWIPES" }),
+    });
+    const premiumBlockedRes = await worker.fetch(premiumBlockedReq, mockEnv);
+    assert.equal(premiumBlockedRes.status, 403);
+    const premiumBlockedData = await premiumBlockedRes.json();
+    assert.equal(premiumBlockedData.code, "PREMIUM_AD_FREE");
+
+    // Free user (charlie_ssv) creates rewarded session & receives +5 via SSV
+    mockDb.set("users/charlie_ssv", {
+      userId: "charlie_ssv",
+      name: "Charlie SSV",
+      isPremium: false,
+      premiumStatus: false,
+      isBanned: false,
+    });
+    mockDb.set("users/charlie_ssv/usage/current", {
+      dailyMessagesSentCount: 0,
+      bonusMessagesCount: 0,
+      dailySwipesCount: 0,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: Date.now(),
+    });
+    const charlieToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "charlie_ssv",
+      exp: nowSec + 3600,
+    });
+
     // 1. Create rewarded session
     const createReq = new Request("http://localhost/api/v1/createRewardedAdSession", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${aliceToken}`,
+        Authorization: `Bearer ${charlieToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ purpose: "SWIPES" }),
@@ -436,8 +475,8 @@ describe("Cloudflare Worker Backend Tests", () => {
       { keyId: 1234, _testAlwaysValid: true },
     ]);
 
-    const ssvUrl = `http://localhost/api/v1/admobRewardedSsvCallback?ad_network=5450213213286189855&ad_unit=1234567890&custom_data_param=${encodeURIComponent(
-      `${sessionId}:alice`
+    const ssvUrl = `http://localhost/api/v1/admobRewardedSsvCallback?ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
+      `${sessionId}:charlie_ssv`
     )}&signature=fake_sig&key_id=1234`;
 
     const ssvReq = new Request(ssvUrl, { method: "GET" });
@@ -448,14 +487,14 @@ describe("Cloudflare Worker Backend Tests", () => {
     const sessionDoc = mockDb.get(`rewarded_ad_sessions/${sessionId}`);
     assert.equal(sessionDoc.status, "REWARDED");
 
-    const aliceUsage = mockDb.get("users/alice/usage/current");
-    assert.equal(aliceUsage.bonusSwipesCount, 5);
+    const charlieUsage = mockDb.get("users/charlie_ssv/usage/current");
+    assert.equal(charlieUsage.bonusSwipesCount, 5);
 
     // 3. Poll session status
     const pollReq = new Request("http://localhost/api/v1/getRewardedAdSessionStatus", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${aliceToken}`,
+        Authorization: `Bearer ${charlieToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ sessionId }),
@@ -465,6 +504,8 @@ describe("Cloudflare Worker Backend Tests", () => {
     assert.equal(pollRes.status, 200);
     const pollData = await pollRes.json();
     assert.equal(pollData.status, "REWARDED");
+    assert.equal(pollData.bonusSwipesCount, 5);
+    assert.equal(pollData.remainingSwipes, 55);
   });
 
   test("7. Admin Moderation & Audit Logging", async () => {
@@ -2129,145 +2170,3276 @@ describe("Cloudflare Worker Backend Tests", () => {
       body: JSON.stringify({ targetUserId: "bob", text: "Fail closed test", type: "TEXT" }),
     });
     const failClosedRes = await worker.fetch(failClosedReq, failClosedEnv);
-    assert.equal(failClosedRes.status, 400);
+    assert.equal(failClosedRes.status, 503);
     const failClosedData = await failClosedRes.json();
     assert.match(failClosedData.error, /Distributed rate limiter service unavailable/);
+    assert.equal(failClosedData.code, "RATE_LIMITER_UNAVAILABLE");
 
     _setCustomRateLimiterForTesting(null);
   });
 
-// PREMIUM_EXPIRY_API_INTEGRATION_TESTS
-test("Premium expiry API integration: swipe and chat quotas", async () => {
-  const now = Date.now();
+  test("17. Cloudinary Secure Upload Signatures — Validation, Ban Checks, Chat Membership & Rate Limits", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const aliceToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "alice",
+      exp: nowSec + 3600,
+    });
+    const bannedToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "banned_user",
+      exp: nowSec + 3600,
+    });
 
-  const seedUser = (uid, expiry, usage) => {
-    mockDb.set(`users/${uid}`, {
-      userId: uid,
-      name: uid,
-      isBanned: false,
-      isSuspended: false,
-      isPremium: true,
+    mockDb.set("users/alice", { userId: "alice", name: "Alice", isBanned: false });
+    mockDb.set("users/banned_user", { userId: "banned_user", name: "Banned", isBanned: true });
+    mockDb.set("matches/alice_bob", {
+      matchId: "alice_bob",
+      participantIds: ["alice", "bob"],
+      status: "ACTIVE",
     });
-    mockDb.set(`users/${uid}/private/details`, {
-      premiumExpiryDate: expiry,
+
+    const envWithSecret = { ...mockEnv, CLOUDINARY_API_SECRET: "test_cloudinary_secret_12345" };
+
+    // 1. Missing or invalid uploadType -> 400
+    const badTypeReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ uploadType: "invalid" }),
     });
-    mockDb.set(`users/${uid}/usage/current`, {
-      ...usage,
-      bonusSwipesCount: 0,
+    assert.equal((await worker.fetch(badTypeReq, envWithSecret)).status, 400);
+
+    // 2. Banned account -> 400
+    const bannedReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bannedToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ uploadType: "profile" }),
+    });
+    assert.equal((await worker.fetch(bannedReq, envWithSecret)).status, 400);
+
+    // 3. Chat upload without conversationId -> 400
+    const noConvReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ uploadType: "chat" }),
+    });
+    assert.equal((await worker.fetch(noConvReq, envWithSecret)).status, 400);
+
+    // 4. Chat upload where user is not a participant -> 400
+    const unauthorizedChatReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ uploadType: "chat", conversationId: "charlie_dave" }),
+    });
+    assert.equal((await worker.fetch(unauthorizedChatReq, envWithSecret)).status, 400);
+
+    // 5. Valid profile upload signature -> 200
+    const validProfileReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ uploadType: "profile" }),
+    });
+    const profileRes = await worker.fetch(validProfileReq, envWithSecret);
+    assert.equal(profileRes.status, 200);
+    const profileData = await profileRes.json();
+    assert.equal(profileData.success, true);
+    assert.equal(profileData.folder, "sparkmeet_profiles/alice");
+    assert.equal(profileData.overwrite, false);
+    assert.ok(profileData.signature);
+    assert.ok(profileData.timestamp);
+    assert.ok(profileData.publicId);
+
+    // 6. Valid chat upload signature (participant in alice_bob) -> 200
+    const validChatReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ uploadType: "chat", conversationId: "alice_bob" }),
+    });
+    const chatRes = await worker.fetch(validChatReq, envWithSecret);
+    assert.equal(chatRes.status, 200);
+    const chatData = await chatRes.json();
+    assert.equal(chatData.success, true);
+    assert.equal(chatData.folder, "sparkmeet_chats/alice_bob");
+    assert.equal(chatData.overwrite, false);
+    assert.ok(chatData.signature);
+
+    // 7. Rate limit enforcement (mock rate limiter returning allowed: false)
+    _setCustomRateLimiterForTesting(async () => {
+      throw new Error("Rate limit exceeded. Please try again later.");
+    });
+    try {
+      const rateLimitedReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "profile" }),
+      });
+      const rateLimitedRes = await worker.fetch(rateLimitedReq, envWithSecret);
+      assert.equal(rateLimitedRes.status, 429);
+      const rateLimitedData = await rateLimitedRes.json();
+      assert.match(rateLimitedData.error, /Rate limit exceeded/);
+    } finally {
+      _setCustomRateLimiterForTesting(null);
+    }
+  });
+
+  test("18. Complete Free vs Verified Premium Quota, Bonus-First, Expiry Reversion & SSV Security", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const freeToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "free_u1",
+      exp: nowSec + 3600,
+    });
+    const premiumToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "vip_u1",
+      exp: nowSec + 3600,
+    });
+    const expiredToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "expired_u1",
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set("users/free_u1", { userId: "free_u1", name: "Free User", isPremium: false, premiumStatus: false, isBanned: false });
+    mockDb.set("users/free_u1/private/details", { userId: "free_u1", premiumExpiryDate: 0 });
+    mockDb.set("users/free_u1/usage/current", {
+      dailyMessagesSentCount: 0,
       bonusMessagesCount: 0,
+      dailySwipesCount: 0,
+      bonusSwipesCount: 0,
       lastResetTimestamp: now,
     });
-  };
 
-  const tokenFor = async (uid) => createSignedMockJwt({
-    iss: "https://securetoken.google.com/zivox-430e7",
-    aud: "zivox-430e7",
-    sub: uid,
-    exp: Math.floor(now / 1000) + 3600,
+    mockDb.set("users/vip_u1", { userId: "vip_u1", name: "VIP User", isPremium: true, premiumStatus: true, isBanned: false });
+    mockDb.set("users/vip_u1/private/details", { userId: "vip_u1", premiumExpiryDate: now + 7 * 86400000 });
+    mockDb.set("users/vip_u1/usage/current", {
+      dailyMessagesSentCount: 50,
+      bonusMessagesCount: 0,
+      dailySwipesCount: 120,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+
+    // User with stale isPremium=true flag but elapsed premiumExpiryDate MUST be treated as Free
+    mockDb.set("users/expired_u1", { userId: "expired_u1", name: "Expired User", isPremium: true, premiumStatus: true, isBanned: false });
+    mockDb.set("users/expired_u1/private/details", { userId: "expired_u1", premiumExpiryDate: now - 60000 });
+    mockDb.set("users/expired_u1/usage/current", {
+      dailyMessagesSentCount: 20,
+      bonusMessagesCount: 0,
+      dailySwipesCount: 50,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+
+    mockDb.set("users/partner_u2", { userId: "partner_u2", name: "Partner", isBanned: false });
+    mockDb.set("connections/free_u1_partner_u2", {
+      connectionId: "free_u1_partner_u2",
+      users: ["free_u1", "partner_u2"],
+    });
+    mockDb.set("connections/expired_u1_partner_u2", {
+      connectionId: "expired_u1_partner_u2",
+      users: ["expired_u1", "partner_u2"],
+    });
+    mockDb.set("connections/partner_u2_vip_u1", {
+      connectionId: "partner_u2_vip_u1",
+      users: ["partner_u2", "vip_u1"],
+    });
+
+    // 1. getQuotaStatus verifies Free vs Active VIP vs Expired Premium
+    const freeQuotaRes = await worker.fetch(
+      new Request("http://localhost/api/v1/getQuotaStatus", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      mockEnv
+    );
+    assert.equal(freeQuotaRes.status, 200);
+    const freeQuota = await freeQuotaRes.json();
+    assert.equal(freeQuota.isPremium, false);
+    assert.equal(freeQuota.dailyMessagesLimit, 20);
+    assert.equal(freeQuota.remainingMessages, 20);
+    assert.equal(freeQuota.dailySwipesLimit, 50);
+    assert.equal(freeQuota.remainingSwipes, 50);
+
+    const vipQuotaRes = await worker.fetch(
+      new Request("http://localhost/api/v1/getQuotaStatus", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${premiumToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      mockEnv
+    );
+    assert.equal(vipQuotaRes.status, 200);
+    const vipQuota = await vipQuotaRes.json();
+    assert.equal(vipQuota.isPremium, true);
+    assert.equal(vipQuota.remainingMessages, -1);
+    assert.equal(vipQuota.remainingSwipes, -1);
+
+    const expiredQuotaRes = await worker.fetch(
+      new Request("http://localhost/api/v1/getQuotaStatus", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${expiredToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      mockEnv
+    );
+    assert.equal(expiredQuotaRes.status, 200);
+    const expiredQuota = await expiredQuotaRes.json();
+    assert.equal(expiredQuota.isPremium, false);
+    assert.equal(expiredQuota.remainingMessages, 0);
+    assert.equal(expiredQuota.remainingSwipes, 0);
+
+    // 2. Chat quota enforcement (20/day), VOICE rejection, and schema check
+    mockDb.set("users/free_u1/usage/current", {
+      dailyMessagesSentCount: 19,
+      bonusMessagesCount: 0,
+      dailySwipesCount: 49,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+
+    const msg20Res = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "partner_u2", text: "20th message", type: "TEXT" }),
+      }),
+      mockEnv
+    );
+    assert.equal(msg20Res.status, 200);
+    const msg20Data = await msg20Res.json();
+    assert.equal(msg20Data.dailyMessagesSentCount, 20);
+    assert.equal(msg20Data.remainingMessages, 0);
+
+    const convDoc = mockDb.get("conversations/free_u1_partner_u2");
+    assert.ok(convDoc);
+    assert.equal(convDoc.lastMessage, "20th message");
+    assert.equal(convDoc.lastSenderId, "free_u1");
+    assert.deepEqual(convDoc.participants, ["free_u1", "partner_u2"]);
+    assert.deepEqual(convDoc.participantIds, ["free_u1", "partner_u2"]);
+
+    // 21st message rejected with CHAT_QUOTA_EXCEEDED
+    const msg21Res = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "partner_u2", text: "Over limit", type: "TEXT" }),
+      }),
+      mockEnv
+    );
+    assert.equal(msg21Res.status, 400);
+    const msg21Err = await msg21Res.json();
+    assert.equal(msg21Err.code, "CHAT_QUOTA_EXCEEDED");
+    assert.equal(msg21Err.details.quotaType, "MESSAGES");
+
+    // 3. Expired user hits CHAT_QUOTA_EXCEEDED too and CAN start Rewarded Ad SSV for MESSAGES
+    const expiredChatRes = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${expiredToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "partner_u2", text: "Should fail", type: "TEXT" }),
+      }),
+      mockEnv
+    );
+    assert.equal((await expiredChatRes.json()).code, "CHAT_QUOTA_EXCEEDED");
+
+    // Free user watches Rewarded Ad for MESSAGES (+5 via SSV) and consumes bonus-first
+    const msgAdCreate = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "MESSAGES" }),
+      }),
+      mockEnv
+    );
+    assert.equal(msgAdCreate.status, 200);
+    const msgSessionId = (await msgAdCreate.json()).sessionId;
+
+    _setCustomAdmobKeyFetcherForTesting(async () => [{ keyId: 1234, _testAlwaysValid: true }]);
+    // Wrong user SSV callback rejected (403)
+    const wrongUserSsv = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:partner_u2`)}&signature=sig&key_id=1234`
+      ),
+      mockEnv
+    );
+    assert.equal(wrongUserSsv.status, 403);
+
+    // Valid SSV callback grants +5 bonusMessagesCount
+    const validSsv = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:free_u1`)}&signature=sig&key_id=1234`
+      ),
+      mockEnv
+    );
+    assert.equal(validSsv.status, 200);
+    assert.equal(mockDb.get("users/free_u1/usage/current").bonusMessagesCount, 5);
+
+    // Replay SSV callback is idempotent & does NOT double-credit
+    const replaySsv = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:free_u1`)}&signature=sig&key_id=1234`
+      ),
+      mockEnv
+    );
+    assert.equal(replaySsv.status, 200);
+    assert.equal(mockDb.get("users/free_u1/usage/current").bonusMessagesCount, 5);
+
+    // Send 2 bonus messages: bonusMessagesCount decrements 5 -> 4 -> 3 while daily stays 20
+    const bonusSend1 = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/sendChatMessageSecure", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "partner_u2", text: "Bonus msg 1", type: "TEXT" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    assert.equal(bonusSend1.dailyMessagesSentCount, 20);
+    assert.equal(bonusSend1.bonusMessagesCount, 4);
+    assert.equal(bonusSend1.remainingMessages, 4);
+
+    // 4. Swipe quota enforcement (50/day + bonus-first via SWIPES SSV)
+    const swipe50 = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "partner_u2", action: "PASS" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    assert.equal(swipe50.dailySwipesCount, 50);
+    assert.equal(swipe50.remainingSwipes, 0);
+
+    const swipe51Err = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "partner_u2", action: "LIKE" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    assert.equal(swipe51Err.code, "SWIPE_QUOTA_EXCEEDED");
+    assert.equal(swipe51Err.details.quotaType, "SWIPES");
+
+    const swipeAdSessionId = (
+      await (
+        await worker.fetch(
+          new Request("http://localhost/api/v1/createRewardedAdSession", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ purpose: "SWIPES" }),
+          }),
+          mockEnv
+        )
+      ).json()
+    ).sessionId;
+    await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=5534983962&custom_data_param=${encodeURIComponent(`${swipeAdSessionId}:free_u1`)}&signature=sig&key_id=1234`
+      ),
+      mockEnv
+    );
+    mockDb.set("users/partner_u3", { userId: "partner_u3", name: "Partner 3", isBanned: false });
+    const bonusSwipe1 = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "partner_u3", action: "SUPER_LIKE" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    assert.equal(bonusSwipe1.dailySwipesCount, 50);
+    assert.equal(bonusSwipe1.bonusSwipesCount, 4);
+    assert.equal(bonusSwipe1.remainingSwipes, 4);
+
+    // 5. Verified VIP user can chat & swipe past free limits cleanly
+    const vipChat = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/sendChatMessageSecure", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${premiumToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "partner_u2", text: "VIP unlimited chat", type: "TEXT" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    assert.equal(vipChat.success, true);
+    assert.equal(vipChat.isPremium, true);
+    assert.equal(vipChat.remainingMessages, -1);
+
+    const vipSwipe = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${premiumToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "partner_u2", action: "LIKE" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    assert.equal(vipSwipe.success, true);
+    assert.equal(vipSwipe.isPremium, true);
+    assert.equal(vipSwipe.remainingSwipes, -1);
   });
 
-  const post = async (path, token, body) => worker.fetch(
-    new Request(`http://localhost${path}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
+  test("19. Issue 1 — Server Swipe Writes Sanitized profile_likes & sent_profile_likes Atomically", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const swiperToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "swiper_u1",
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set("users/swiper_u1", {
+      userId: "swiper_u1",
+      displayName: "Aarav",
+      username: "aarav",
+      photoUrl: "https://cdn.example.com/aarav.jpg",
+      city: "Pune",
+      email: "aarav-private@example.com",
+      phoneNumber: "+910000000000",
+      isPremium: false,
+      premiumStatus: false,
+      isBanned: false,
+    });
+    mockDb.set("users/swiper_u1/usage/current", {
+      dailySwipesCount: 0,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+    mockDb.set("users/target_u2", { userId: "target_u2", name: "Meera", isBanned: false });
+    mockDb.set("users/target_u3", { userId: "target_u3", name: "Kavya", isBanned: false });
+    mockDb.set("users/target_u4", { userId: "target_u4", name: "Rhea", isBanned: false });
+
+    // PASS must NOT write profile_likes or sent_profile_likes
+    const passRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${swiperToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "target_u3", action: "PASS" }),
+      }),
+      mockEnv
+    );
+    assert.equal(passRes.status, 200);
+    assert.equal(mockDb.get("users/target_u3/profile_likes/swiper_u1"), undefined);
+    assert.equal(mockDb.get("users/swiper_u1/sent_profile_likes/target_u3"), undefined);
+
+    // LIKE writes public-only profile_likes & sent_profile_likes (without private email/phone)
+    const likeRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${swiperToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "target_u2", action: "LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(likeRes.status, 200);
+    const likeDoc = mockDb.get("users/target_u2/profile_likes/swiper_u1");
+    assert.ok(likeDoc);
+    assert.equal(likeDoc.likerId, "swiper_u1");
+    assert.equal(likeDoc.targetUserId, "target_u2");
+    assert.equal(likeDoc.likerName, "Aarav");
+    assert.equal(likeDoc.likerCity, "Pune");
+    assert.equal(likeDoc.email, undefined);
+    assert.equal(likeDoc.phoneNumber, undefined);
+
+    const sentDoc = mockDb.get("users/swiper_u1/sent_profile_likes/target_u2");
+    assert.ok(sentDoc);
+    assert.equal(sentDoc.likerId, "swiper_u1");
+    assert.equal(sentDoc.targetUserId, "target_u2");
+
+    // SUPER_LIKE also increments swipe count and records likes atomically
+    const superRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${swiperToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "target_u4", action: "SUPER_LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(superRes.status, 200);
+    const superData = await superRes.json();
+    assert.equal(superData.dailySwipesCount, 3);
+    assert.ok(mockDb.get("users/target_u4/profile_likes/swiper_u1"));
+    assert.ok(mockDb.get("users/swiper_u1/sent_profile_likes/target_u4"));
+  });
+
+  test("20. Issue 2 — Profile Spotlight Boost SSV Verification & Disabled Unverified Boost Endpoint", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const userToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "spot_u1",
+      exp: nowSec + 3600,
+    });
+    const vipToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "spot_vip",
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set("users/spot_u1", {
+      userId: "spot_u1",
+      name: "Spotlight Free",
+      isPremium: false,
+      premiumStatus: false,
+      isBanned: false,
+    });
+    mockDb.set("users/spot_u1/usage/current", {
+      dailyMessagesSentCount: 0,
+      bonusMessagesCount: 0,
+      dailySwipesCount: 0,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+    mockDb.set("users/spot_vip", {
+      userId: "spot_vip",
+      name: "Spotlight VIP",
+      isPremium: true,
+      premiumStatus: true,
+      isBanned: false,
+    });
+    mockDb.set("users/spot_vip/private/details", {
+      userId: "spot_vip",
+      premiumExpiryDate: now + 86400000,
+    });
+
+    // 1. Legacy unverified /api/v1/activateUserBoost MUST fail closed with 403
+    const legacyBoostRes = await worker.fetch(
+      new Request("http://localhost/api/v1/activateUserBoost", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      mockEnv
+    );
+    assert.equal(legacyBoostRes.status, 403);
+    const legacyBoostBody = await legacyBoostRes.json();
+    assert.equal(legacyBoostBody.code, "UNVERIFIED_BOOST_FORBIDDEN");
+    assert.equal(mockDb.get("users/spot_u1").boostEndTime, undefined);
+
+    // 2. Premium user blocked from Spotlight Rewarded Ad session
+    const vipCreate = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${vipToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "SPOTLIGHT" }),
+      }),
+      mockEnv
+    );
+    assert.equal(vipCreate.status, 403);
+    assert.equal((await vipCreate.json()).code, "PREMIUM_AD_FREE");
+
+    // 3. Free user creates SPOTLIGHT session
+    const createRes = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "SPOTLIGHT" }),
+      }),
+      mockEnv
+    );
+    assert.equal(createRes.status, 200);
+    const sessionId = (await createRes.json()).sessionId;
+    assert.ok(sessionId);
+
+    // Generate real ECDSA P-256 keypair and DER signature to exercise real cryptographic verification
+    const ecKeyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"]
+    );
+    const spkiBuf = await crypto.subtle.exportKey("spki", ecKeyPair.publicKey);
+    const spkiB64 = btoa(String.fromCharCode(...new Uint8Array(spkiBuf)));
+    const pem = `-----BEGIN PUBLIC KEY-----\n${spkiB64}\n-----END PUBLIC KEY-----`;
+    _setCustomAdmobKeyFetcherForTesting(async () => [{ keyId: 9001, pem }]);
+
+    function p1363ToDer(p1363) {
+      const rRaw = p1363.slice(0, 32);
+      const sRaw = p1363.slice(32, 64);
+      const encodeInt = (bytes) => {
+        let i = 0;
+        while (i < bytes.length - 1 && bytes[i] === 0) i++;
+        const trimmed = bytes.slice(i);
+        const needsPad = (trimmed[0] & 0x80) !== 0;
+        const out = new Uint8Array(2 + (needsPad ? 1 : 0) + trimmed.length);
+        out[0] = 0x02;
+        out[1] = trimmed.length + (needsPad ? 1 : 0);
+        if (needsPad) out[2] = 0x00;
+        out.set(trimmed, 2 + (needsPad ? 1 : 0));
+        return out;
+      };
+      const rDer = encodeInt(rRaw);
+      const sDer = encodeInt(sRaw);
+      const der = new Uint8Array(2 + rDer.length + sDer.length);
+      der[0] = 0x30;
+      der[1] = rDer.length + sDer.length;
+      der.set(rDer, 2);
+      der.set(sDer, 2 + rDer.length);
+      return der;
+    }
+
+    const signedQuery = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
+      `${sessionId}:spot_u1`
+    )}`;
+    const sigP1363 = new Uint8Array(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        ecKeyPair.privateKey,
+        new TextEncoder().encode(signedQuery)
+      )
+    );
+    const sigDerB64Url = toBase64Url(p1363ToDer(sigP1363));
+
+    // Tampered signature MUST fail with 403
+    const badSigRes = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?${signedQuery}&signature=${toBase64Url(new Uint8Array(64))}&key_id=9001`
+      ),
+      mockEnv
+    );
+    assert.equal(badSigRes.status, 403);
+    assert.equal(mockDb.get("users/spot_u1").boostEndTime, undefined);
+
+    // Unknown session MUST fail with 404
+    const missingSessionQuery = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
+      "nonexistent_sess_12345:spot_u1"
+    )}`;
+    const missingSig = toBase64Url(
+      p1363ToDer(
+        new Uint8Array(
+          await crypto.subtle.sign(
+            { name: "ECDSA", hash: "SHA-256" },
+            ecKeyPair.privateKey,
+            new TextEncoder().encode(missingSessionQuery)
+          )
+        )
+      )
+    );
+    const missingRes = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?${missingSessionQuery}&signature=${missingSig}&key_id=9001`
+      ),
+      mockEnv
+    );
+    assert.equal(missingRes.status, 404);
+
+    // Valid DER ECDSA SSV callback grants +30m Spotlight Boost atomically
+    const goodSsvRes = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?${signedQuery}&signature=${sigDerB64Url}&key_id=9001`
+      ),
+      mockEnv
+    );
+    assert.equal(goodSsvRes.status, 200);
+    assert.equal(await goodSsvRes.text(), "OK");
+
+    const grantedEndTime = mockDb.get("users/spot_u1").boostEndTime;
+    assert.ok(grantedEndTime > now + 25 * 60 * 1000);
+    assert.equal(mockDb.get("users/spot_u1").spotlightUntil, grantedEndTime);
+    assert.equal(mockDb.get("users/spot_u1").isBoostActive, true);
+
+    const pollSpotRes = await worker.fetch(
+      new Request("http://localhost/api/v1/getRewardedAdSessionStatus", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      }),
+      mockEnv
+    );
+    assert.equal(pollSpotRes.status, 200);
+    const pollSpotData = await pollSpotRes.json();
+    assert.equal(pollSpotData.status, "REWARDED");
+    assert.equal(pollSpotData.purpose, "SPOTLIGHT");
+    assert.equal(pollSpotData.boostEndTime, grantedEndTime);
+    assert.equal(pollSpotData.isBoostActive, true);
+
+    // Replay SSV callback must be idempotent and MUST NOT extend boostEndTime again
+    const replaySsvRes = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?${signedQuery}&signature=${sigDerB64Url}&key_id=9001`
+      ),
+      mockEnv
+    );
+    assert.equal(replaySsvRes.status, 200);
+    assert.equal(mockDb.get("users/spot_u1").boostEndTime, grantedEndTime);
+
+    // getQuotaStatus reflects server-verified Spotlight boost state
+    const quotaActiveRes = await worker.fetch(
+      new Request("http://localhost/api/v1/getQuotaStatus", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      mockEnv
+    );
+    assert.equal(quotaActiveRes.status, 200);
+    const quotaActive = await quotaActiveRes.json();
+    assert.equal(quotaActive.isBoostActive, true);
+    assert.equal(quotaActive.boostEndTime, grantedEndTime);
+
+    // Abandoned session cannot be credited later via SSV (409)
+    const abandonedCreate = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose: "SPOTLIGHT" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    await worker.fetch(
+      new Request("http://localhost/api/v1/cancelRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: abandonedCreate.sessionId }),
+      }),
+      mockEnv
+    );
+    const abandonedQuery = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
+      `${abandonedCreate.sessionId}:spot_u1`
+    )}`;
+    const abandonedSig = toBase64Url(
+      p1363ToDer(
+        new Uint8Array(
+          await crypto.subtle.sign(
+            { name: "ECDSA", hash: "SHA-256" },
+            ecKeyPair.privateKey,
+            new TextEncoder().encode(abandonedQuery)
+          )
+        )
+      )
+    );
+    const abandonedSsv = await worker.fetch(
+      new Request(
+        `http://localhost/api/v1/admobRewardedSsvCallback?${abandonedQuery}&signature=${abandonedSig}&key_id=9001`
+      ),
+      mockEnv
+    );
+    assert.equal(abandonedSsv.status, 409);
+
+    _setCustomAdmobKeyFetcherForTesting(null);
+  });
+
+  test("21. Issue 4 — Google Play RTDN Pub/Sub OIDC Security, Lifecycle Sync & Replay Safety", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const rtdnAudience = "https://sparkmeet.doiphodesatyajeet1.workers.dev/api/v1/googlePlayRtdnWebhook";
+    const pubsubServiceEmail = "pubsub-rtdn@zivox-430e7.iam.gserviceaccount.com";
+
+    // Separate OIDC RSA keypair for Pub/Sub push JWTs
+    const oidcKeyPair = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
       },
-      body: JSON.stringify(body),
-    }),
-    mockEnv
-  );
+      true,
+      ["sign", "verify"]
+    );
+    const oidcPublicJwk = await crypto.subtle.exportKey("jwk", oidcKeyPair.publicKey);
+    oidcPublicJwk.kid = "pubsub-oidc-kid-1";
+    oidcPublicJwk.alg = "RS256";
+    oidcPublicJwk.use = "sig";
+    _setCustomGoogleOidcJwksFetcherForTesting(async () => [oidcPublicJwk]);
 
-  // 1. Active Premium: 50 existing swipes must not block another swipe.
-  const activeSwipeUid = "premium_swipe_active";
-  seedUser(activeSwipeUid, now + 86400000, {
-    dailySwipesCount: 50,
-    dailyLikesCount: 0,
-  });
-  mockDb.set("users/swipe_active_target", {
-    userId: "swipe_active_target",
-    name: "Swipe Target",
-    isBanned: false,
+    const rtdnEnv = {
+      ...mockEnv,
+      PUBSUB_AUDIENCE: rtdnAudience,
+      PUBSUB_PUSH_SERVICE_ACCOUNT_EMAIL: pubsubServiceEmail,
+    };
+
+    const makeOidcToken = (overrides = {}) =>
+      createSignedMockJwt(
+        {
+          iss: "https://accounts.google.com",
+          aud: rtdnAudience,
+          email: pubsubServiceEmail,
+          email_verified: true,
+          exp: nowSec + 3600,
+          ...overrides,
+        },
+        { keyPair: oidcKeyPair, kid: "pubsub-oidc-kid-1" }
+      );
+
+    const makePubSubEnvelope = (messageId, notificationObj) => ({
+      message: {
+        messageId,
+        data: toBase64Url(JSON.stringify(notificationObj)),
+      },
+    });
+
+    // 1. Fail closed when env config missing (503) & method check (405) & unauthenticated (401/403)
+    const getNotAllowed = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", { method: "GET" }),
+      rtdnEnv
+    );
+    assert.equal(getNotAllowed.status, 405);
+
+    const validOidc = await makeOidcToken();
+    const unconfiguredRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_unconf", {
+            packageName: "com.aistudio.sparkmeet.app",
+            testNotification: { version: "1.0" },
+          })
+        ),
+      }),
+      mockEnv
+    );
+    assert.equal(unconfiguredRes.status, 503);
+
+    const wrongEmailOidc = await makeOidcToken({ email: "evil@attacker.example.com" });
+    const wrongEmailRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${wrongEmailOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_wrong_email", {
+            packageName: "com.aistudio.sparkmeet.app",
+            testNotification: { version: "1.0" },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(wrongEmailRes.status, 403);
+
+    const wrongAudOidc = await makeOidcToken({ aud: "https://wrong.example.com" });
+    const wrongAudRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${wrongAudOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_wrong_aud", {
+            packageName: "com.aistudio.sparkmeet.app",
+            testNotification: { version: "1.0" },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(wrongAudRes.status, 403);
+
+    // 2. Test notification accepted idempotently
+    const testNotifRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_test_1", {
+            packageName: "com.aistudio.sparkmeet.app",
+            testNotification: { version: "1.0" },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(testNotifRes.status, 200);
+    assert.equal((await testNotifRes.json()).category, "TEST");
+
+    // 3. Seed user & simulate Play subscriptionsv2 lifecycle events
+    mockDb.set("users/rtdn_u1", {
+      userId: "rtdn_u1",
+      name: "RTDN User",
+      isPremium: false,
+      premiumStatus: false,
+      isBanned: false,
+    });
+    mockDb.set("users/rtdn_u1/private/details", { userId: "rtdn_u1", premiumExpiryDate: 0 });
+
+    const tok1 = "rtdn_token_v1_abcdef123456";
+    const tok2 = "rtdn_token_v2_renewed_7890";
+    let playMockState = {
+      [tok1]: {
+        packageName: "com.aistudio.sparkmeet.app",
+        subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+        acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: "rtdn_u1" },
+        lineItems: [
+          {
+            productId: "sparkmeet_premium_monthly",
+            expiryTime: new Date(now + 30 * 86400000).toISOString(),
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      },
+      [tok2]: {
+        packageName: "com.aistudio.sparkmeet.app",
+        subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+        acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        linkedPurchaseToken: tok1,
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: "rtdn_u1" },
+        lineItems: [
+          {
+            productId: "sparkmeet_premium_monthly",
+            expiryTime: new Date(now + 60 * 86400000).toISOString(),
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      },
+    };
+    _setCustomPlayVerifierForTesting(async ({ purchaseToken }) => {
+      if (!playMockState[purchaseToken]) throw new Error("Unknown token");
+      return playMockState[purchaseToken];
+    });
+
+    // SUBSCRIPTION_PURCHASED (4) activates Premium
+    const purchRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_purchase_1", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 1000),
+            subscriptionNotification: { version: "1.0", notificationType: 4, purchaseToken: tok1 },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(purchRes.status, 200);
+    assert.equal(mockDb.get("users/rtdn_u1").isPremium, true);
+    assert.ok(mockDb.get("users/rtdn_u1/private/details").premiumExpiryDate > now);
+
+    // Duplicate messageId is idempotent
+    const dupRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_purchase_1", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 1000),
+            subscriptionNotification: { version: "1.0", notificationType: 4, purchaseToken: tok1 },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(dupRes.status, 200);
+    assert.equal((await dupRes.json()).idempotent, true);
+
+    // SUBSCRIPTION_CANCELED (3) retains entitlement while expiryTime > now, sets isAutoRenewing=false
+    playMockState[tok1].subscriptionState = "SUBSCRIPTION_STATE_CANCELED";
+    const cancelRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_cancel_1", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 2000),
+            subscriptionNotification: { version: "1.0", notificationType: 3, purchaseToken: tok1 },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(cancelRes.status, 200);
+    const cancelData = await cancelRes.json();
+    assert.equal(cancelData.isPremium, true);
+    assert.equal(cancelData.isAutoRenewing, false);
+    assert.equal(mockDb.get("users/rtdn_u1").isPremium, true);
+
+    // Out-of-order stale eventTimeMillis (< 2000) is ignored safely
+    playMockState[tok1].subscriptionState = "SUBSCRIPTION_STATE_EXPIRED";
+    const staleRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_stale_1", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 1500),
+            subscriptionNotification: { version: "1.0", notificationType: 13, purchaseToken: tok1 },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(staleRes.status, 200);
+    assert.equal((await staleRes.json()).reason, "STALE_EVENT");
+    assert.equal(mockDb.get("users/rtdn_u1").isPremium, true);
+
+    // Linked renewal token tok2 supersedes tok1; later EXPIRED on tok1 does NOT revoke tok2!
+    const renewLinkedRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_renew_tok2", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 3000),
+            subscriptionNotification: { version: "1.0", notificationType: 2, purchaseToken: tok2 },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(renewLinkedRes.status, 200);
+    assert.equal(mockDb.get("users/rtdn_u1/private/details").purchaseToken, tok2);
+    assert.equal(mockDb.get(`system_locks/purchase_${tok1}`).status, "SUPERSEDED");
+
+    const oldTokExpiredRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_old_tok1_exp", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 4000),
+            subscriptionNotification: { version: "1.0", notificationType: 13, purchaseToken: tok1 },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(oldTokExpiredRes.status, 200);
+    assert.equal((await oldTokExpiredRes.json()).reason, "TOKEN_SUPERSEDED");
+    assert.equal(mockDb.get("users/rtdn_u1").isPremium, true);
+
+    // voidedPurchaseNotification on current token tok2 revokes Premium immediately
+    const voidRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_void_tok2", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 5000),
+            voidedPurchaseNotification: { orderId: "GPA.1234", purchaseToken: tok2 },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(voidRes.status, 200);
+    const voidData = await voidRes.json();
+    assert.equal(voidData.isPremium, false);
+    assert.equal(mockDb.get("users/rtdn_u1").isPremium, false);
+    assert.equal(mockDb.get("users/rtdn_u1").premiumStatus, false);
+    assert.ok(mockDb.get("users/rtdn_u1/private/details").premiumExpiryDate <= Date.now());
+
+    // Unknown purchase owner does not mutate any user
+    const orphanTok = "orphan_token_no_owner_999";
+    playMockState[orphanTok] = {
+      packageName: "com.aistudio.sparkmeet.app",
+      subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+      acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+      lineItems: [
+        {
+          productId: "sparkmeet_premium_monthly",
+          expiryTime: new Date(now + 86400000).toISOString(),
+        },
+      ],
+    };
+    const unknownRes = await worker.fetch(
+      new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+        body: JSON.stringify(
+          makePubSubEnvelope("msg_orphan_1", {
+            packageName: "com.aistudio.sparkmeet.app",
+            eventTimeMillis: String(now + 6000),
+            subscriptionNotification: { version: "1.0", notificationType: 4, purchaseToken: orphanTok },
+          })
+        ),
+      }),
+      rtdnEnv
+    );
+    assert.equal(unknownRes.status, 200);
+    assert.equal((await unknownRes.json()).reason, "UNKNOWN_PURCHASE_OWNER");
+
+    _setCustomPlayVerifierForTesting(null);
+    _setCustomGoogleOidcJwksFetcherForTesting(null);
   });
 
-  const activeSwipeRes = await post(
-    "/api/v1/performSwipeAction",
-    await tokenFor(activeSwipeUid),
-    { targetUserId: "swipe_active_target", action: "PASS" }
-  );
-  const activeSwipeData = await activeSwipeRes.json();
-  if (activeSwipeRes.status !== 200) console.log("ACTIVE SWIPE AUTH ERROR:", activeSwipeData);
-  assert.equal(activeSwipeRes.status, 200);
-  assert.equal(activeSwipeData.success, true);
-  assert.equal(activeSwipeData.dailySwipesCount, 50);
+  test("22. P1 Swipe Idempotency, Repeat Deduplication, Concurrent Likes, Unlike Re-Like & Quota Boundaries", async () => {
+    const now = Date.now();
+    const uCaller = "p1_swipe_caller";
+    const uTargetA = "p1_swipe_target_a";
+    const uTargetB = "p1_swipe_target_b";
+    const uTargetC = "p1_swipe_target_c";
 
-  // 2. Expired Premium: 50 existing swipes must enforce the free limit.
-  const expiredSwipeUid = "premium_swipe_expired";
-  seedUser(expiredSwipeUid, now - 1000, {
-    dailySwipesCount: 50,
-    dailyLikesCount: 0,
-  });
-  mockDb.set("users/swipe_expired_target", {
-    userId: "swipe_expired_target",
-    name: "Swipe Target",
-    isBanned: false,
+    mockDb.set(`users/${uCaller}`, {
+      userId: uCaller,
+      name: "Caller",
+      isPremium: false,
+      premiumStatus: false,
+      isBanned: false,
+      photoUrl: "https://cdn.example.com/caller.jpg",
+    });
+    mockDb.set(`users/${uCaller}/usage/current`, {
+      dailySwipesCount: 0,
+      dailyLikesCount: 0,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+    for (const tid of [uTargetA, uTargetB, uTargetC]) {
+      mockDb.set(`users/${tid}`, {
+        userId: tid,
+        name: `Target ${tid}`,
+        isPremium: false,
+        isBanned: false,
+        photoUrl: "https://cdn.example.com/target.jpg",
+      });
+    }
+
+    const token = await createSignedMockJwt({
+      aud: "zivox-430e7",
+      iss: "https://securetoken.google.com/zivox-430e7",
+      sub: uCaller,
+      exp: Math.floor(now / 1000) + 3600,
+    });
+
+    const postSwipe = (targetUserId, action) =>
+      worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId, action }),
+        }),
+        mockEnv
+      );
+
+    // 1. First LIKE consumes 1 swipe
+    const firstLikeRes = await postSwipe(uTargetA, "LIKE");
+    assert.equal(firstLikeRes.status, 200);
+    const firstLikeData = await firstLikeRes.json();
+    assert.equal(firstLikeData.duplicate, false);
+    assert.equal(firstLikeData.dailySwipesCount, 1);
+    assert.equal(firstLikeData.dailyLikesCount, 1);
+    assert.equal(firstLikeData.remainingSwipes, 49);
+    assert.ok(mockDb.has(`likes/${uCaller}_${uTargetA}`));
+    assert.ok(mockDb.has(`users/${uTargetA}/profile_likes/${uCaller}`));
+    assert.ok(mockDb.has(`users/${uCaller}/sent_profile_likes/${uTargetA}`));
+
+    // 2. Duplicate LIKE does NOT charge extra quota
+    const dupLikeRes = await postSwipe(uTargetA, "LIKE");
+    assert.equal(dupLikeRes.status, 200);
+    const dupLikeData = await dupLikeRes.json();
+    assert.equal(dupLikeData.duplicate, true);
+    assert.equal(dupLikeData.alreadyLiked, true);
+    assert.equal(dupLikeData.dailySwipesCount, 1);
+    assert.equal(dupLikeData.dailyLikesCount, 1);
+    assert.equal(dupLikeData.remainingSwipes, 49);
+
+    // 3. Concurrent duplicate LIKEs on fresh target B serialize via pair mutex and charge only ONCE
+    const concurrentRes = await Promise.all([
+      postSwipe(uTargetB, "LIKE"),
+      postSwipe(uTargetB, "LIKE"),
+      postSwipe(uTargetB, "LIKE"),
+      postSwipe(uTargetB, "LIKE"),
+      postSwipe(uTargetB, "LIKE"),
+    ]);
+    const concurrentPayloads = await Promise.all(concurrentRes.map((r) => r.json()));
+    for (const r of concurrentRes) assert.equal(r.status, 200);
+    const nonDupCount = concurrentPayloads.filter((p) => p.duplicate === false).length;
+    const dupCount = concurrentPayloads.filter((p) => p.duplicate === true).length;
+    assert.equal(nonDupCount, 1);
+    assert.equal(dupCount, 4);
+    assert.equal(mockDb.get(`users/${uCaller}/usage/current`).dailySwipesCount, 2);
+
+    // 4. Unlike followed by legitimate re-LIKE charges 1 new swipe
+    mockDb.delete(`users/${uCaller}/sent_profile_likes/${uTargetA}`);
+    mockDb.delete(`users/${uTargetA}/profile_likes/${uCaller}`);
+    const reLikeRes = await postSwipe(uTargetA, "LIKE");
+    assert.equal(reLikeRes.status, 200);
+    const reLikeData = await reLikeRes.json();
+    assert.equal(reLikeData.duplicate, false);
+    assert.equal(reLikeData.dailySwipesCount, 3);
+    assert.equal(reLikeData.remainingSwipes, 47);
+
+    // 5. Quota boundary (49 -> 50 -> 51 exhausted) + duplicate LIKE allowed even at 0 remaining
+    mockDb.set(`users/${uCaller}/usage/current`, {
+      dailySwipesCount: 49,
+      dailyLikesCount: 10,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+    const fiftiethRes = await postSwipe(uTargetC, "LIKE");
+    assert.equal(fiftiethRes.status, 200);
+    const fiftiethData = await fiftiethRes.json();
+    assert.equal(fiftiethData.dailySwipesCount, 50);
+    assert.equal(fiftiethData.remainingSwipes, 0);
+
+    // Duplicate LIKE at 0 remaining still succeeds idempotently without throwing quota error
+    const dupAtZeroRes = await postSwipe(uTargetC, "LIKE");
+    assert.equal(dupAtZeroRes.status, 200);
+    assert.equal((await dupAtZeroRes.json()).duplicate, true);
+
+    // Fresh LIKE when exhausted returns 400 SWIPE_QUOTA_EXCEEDED
+    mockDb.set("users/p1_swipe_target_d", {
+      userId: "p1_swipe_target_d",
+      name: "Target D",
+      isBanned: false,
+    });
+    const exhaustedRes = await postSwipe("p1_swipe_target_d", "LIKE");
+    assert.equal(exhaustedRes.status, 400);
+    assert.equal((await exhaustedRes.json()).code, "SWIPE_QUOTA_EXCEEDED");
+
+    // 6. Premium user has unlimited swipes while preserving duplicate deduplication
+    mockDb.set(`users/${uCaller}`, {
+      userId: uCaller,
+      name: "Caller Premium",
+      isPremium: true,
+      premiumStatus: true,
+      isBanned: false,
+    });
+    mockDb.set(`users/${uCaller}/private/details`, {
+      userId: uCaller,
+      premiumExpiryDate: now + 86400000,
+    });
+    const premFreshRes = await postSwipe("p1_swipe_target_d", "LIKE");
+    assert.equal(premFreshRes.status, 200);
+    const premFreshData = await premFreshRes.json();
+    assert.equal(premFreshData.isPremium, true);
+    assert.equal(premFreshData.remainingSwipes, -1);
+    assert.equal(premFreshData.duplicate, false);
+
+    const premDupRes = await postSwipe("p1_swipe_target_d", "LIKE");
+    assert.equal(premDupRes.status, 200);
+    assert.equal((await premDupRes.json()).duplicate, true);
   });
 
-  const expiredSwipeRes = await post(
-    "/api/v1/performSwipeAction",
-    await tokenFor(expiredSwipeUid),
-    { targetUserId: "swipe_expired_target", action: "PASS" }
-  );
-  const expiredSwipeData = await expiredSwipeRes.json();
-  assert.equal(expiredSwipeRes.status, 400);
-  assert.match(expiredSwipeData.error, /Daily swipe limit reached/);
+  test("23. P1 Server-Atomic Super Like Ordering, Request Creation/Acceptance, Deduplication & Exhaustion Safety", async () => {
+    const now = Date.now();
+    const uCaller = "p1_super_caller";
+    const uTargetOut = "p1_super_out";
+    const uTargetIn = "p1_super_in";
+    const uTargetExhaust = "p1_super_exhaust";
+    const uTargetBlocked = "p1_super_blocked";
 
-  // 3. Active Premium: 20 existing messages must not block another message.
-  const activeChatUid = "a_chat_active";
-  const activeChatTarget = "z_chat_active_target";
-  const activeConvId = `${activeChatUid}_${activeChatTarget}`;
-  seedUser(activeChatUid, now + 86400000, {
-    dailyMessagesSentCount: 20,
-  });
-  mockDb.set(`users/${activeChatTarget}`, {
-    userId: activeChatTarget,
-    name: "Chat Target",
-    isBanned: false,
-  });
-  mockDb.set(`matches/${activeConvId}`, { matchId: activeConvId });
+    mockDb.set(`users/${uCaller}`, {
+      userId: uCaller,
+      name: "Super Caller",
+      isPremium: false,
+      premiumStatus: false,
+      isBanned: false,
+      photoUrl: "https://cdn.example.com/sc.jpg",
+    });
+    mockDb.set(`users/${uCaller}/usage/current`, {
+      dailySwipesCount: 10,
+      dailyLikesCount: 5,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+    for (const tid of [uTargetOut, uTargetIn, uTargetExhaust, uTargetBlocked]) {
+      mockDb.set(`users/${tid}`, {
+        userId: tid,
+        name: `Target ${tid}`,
+        isBanned: false,
+        photoUrl: "https://cdn.example.com/tg.jpg",
+      });
+    }
+    // Seed pending incoming friend request from uTargetIn -> uCaller
+    mockDb.set(`friend_requests/${uTargetIn}_${uCaller}`, {
+      requestId: `${uTargetIn}_${uCaller}`,
+      senderId: uTargetIn,
+      receiverId: uCaller,
+      status: "pending",
+      createdAt: now - 5000,
+    });
+    // Seed pending incoming friend request on exhausted test user as well
+    mockDb.set(`friend_requests/${uTargetExhaust}_${uCaller}`, {
+      requestId: `${uTargetExhaust}_${uCaller}`,
+      senderId: uTargetExhaust,
+      receiverId: uCaller,
+      status: "pending",
+      createdAt: now - 5000,
+    });
+    // Seed block against uTargetBlocked
+    mockDb.set(`blocks/${uTargetBlocked}_${uCaller}`, { blockedBy: uTargetBlocked });
 
-  const activeChatRes = await post(
-    "/api/v1/sendChatMessageSecure",
-    await tokenFor(activeChatUid),
-    { targetUserId: activeChatTarget, text: "Premium test message", type: "TEXT" }
-  );
-  const activeChatData = await activeChatRes.json();
-  assert.equal(activeChatRes.status, 200);
-  assert.equal(activeChatData.success, true);
-  assert.equal(activeChatData.dailyMessagesSentCount, 20);
+    const token = await createSignedMockJwt({
+      aud: "zivox-430e7",
+      iss: "https://securetoken.google.com/zivox-430e7",
+      sub: uCaller,
+      exp: Math.floor(now / 1000) + 3600,
+    });
 
-  // 4. Expired Premium: 20 existing messages must enforce the free limit.
-  const expiredChatUid = "a_chat_expired";
-  const expiredChatTarget = "z_chat_expired_target";
-  const expiredConvId = `${expiredChatUid}_${expiredChatTarget}`;
-  seedUser(expiredChatUid, now - 1000, {
-    dailyMessagesSentCount: 20,
-  });
-  mockDb.set(`users/${expiredChatTarget}`, {
-    userId: expiredChatTarget,
-    name: "Chat Target",
-    isBanned: false,
-  });
-  mockDb.set(`matches/${expiredConvId}`, { matchId: expiredConvId });
+    const postSuperLike = (targetUserId) =>
+      worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId, action: "SUPER_LIKE", isSuperLike: true }),
+        }),
+        mockEnv
+      );
 
-  const expiredChatRes = await post(
-    "/api/v1/sendChatMessageSecure",
-    await tokenFor(expiredChatUid),
-    { targetUserId: expiredChatTarget, text: "Expired test message", type: "TEXT" }
-  );
-  const expiredChatData = await expiredChatRes.json();
-  assert.equal(expiredChatRes.status, 400);
-  assert.match(expiredChatData.error, /Daily message limit reached/);
+    // 1. Blocked interaction must fail BEFORE charging swipe quota or writing requests
+    const blockedRes = await postSuperLike(uTargetBlocked);
+    assert.equal(blockedRes.status, 400);
+    assert.equal(mockDb.get(`users/${uCaller}/usage/current`).dailySwipesCount, 10);
+    assert.equal(mockDb.has(`friend_requests/${uCaller}_${uTargetBlocked}`), false);
+
+    // 2. Fresh outgoing Super Like atomically consumes 1 swipe AND writes friend_requests
+    const outRes = await postSuperLike(uTargetOut);
+    assert.equal(outRes.status, 200);
+    const outData = await outRes.json();
+    assert.equal(outData.duplicate, false);
+    assert.equal(outData.acceptedIncoming, false);
+    assert.equal(outData.isMutual, false);
+    assert.equal(outData.dailySwipesCount, 11);
+    const reqDoc = mockDb.get(`friend_requests/${uCaller}_${uTargetOut}`);
+    assert.ok(reqDoc);
+    assert.equal(reqDoc.status, "pending");
+    assert.equal(reqDoc.note, "Super Like");
+
+    // 3. Duplicate Super Like (concurrent + sequential) returns duplicate without charging extra swipe
+    const dupConcurrent = await Promise.all([postSuperLike(uTargetOut), postSuperLike(uTargetOut)]);
+    for (const r of dupConcurrent) {
+      assert.equal(r.status, 200);
+      const d = await r.json();
+      assert.equal(d.duplicate, true);
+      assert.equal(d.alreadyPending, true);
+    }
+    assert.equal(mockDb.get(`users/${uCaller}/usage/current`).dailySwipesCount, 11);
+
+    // 4. Super Like against incoming pending request atomically accepts request, creates connection/match/conv
+    const inRes = await postSuperLike(uTargetIn);
+    assert.equal(inRes.status, 200);
+    const inData = await inRes.json();
+    assert.equal(inData.duplicate, false);
+    assert.equal(inData.acceptedIncoming, true);
+    assert.equal(inData.isMutual, true);
+    assert.equal(mockDb.get(`users/${uCaller}/usage/current`).dailySwipesCount, 12);
+    assert.equal(mockDb.get(`friend_requests/${uTargetIn}_${uCaller}`).status, "accepted");
+    const pairId = uCaller < uTargetIn ? `${uCaller}_${uTargetIn}` : `${uTargetIn}_${uCaller}`;
+    assert.ok(mockDb.has(`connections/${pairId}`));
+    assert.equal(mockDb.get(`matches/${pairId}`).status, "ACTIVE");
+    assert.ok(mockDb.has(`conversations/${pairId}`));
+
+    // Duplicate Super Like after already connected returns duplicate without charging quota
+    const afterConnRes = await postSuperLike(uTargetIn);
+    assert.equal(afterConnRes.status, 200);
+    const afterConnData = await afterConnRes.json();
+    assert.equal(afterConnData.duplicate, true);
+    assert.equal(afterConnData.alreadyConnected, true);
+    assert.equal(mockDb.get(`users/${uCaller}/usage/current`).dailySwipesCount, 12);
+
+    // 5. Exhausted swipe quota prevents incoming Super Like acceptance & outgoing request creation
+    mockDb.set(`users/${uCaller}/usage/current`, {
+      dailySwipesCount: 50,
+      dailyLikesCount: 20,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+    const exhaustedSuperRes = await postSuperLike(uTargetExhaust);
+    assert.equal(exhaustedSuperRes.status, 400);
+    assert.equal((await exhaustedSuperRes.json()).code, "SWIPE_QUOTA_EXCEEDED");
+    assert.equal(mockDb.get(`friend_requests/${uTargetExhaust}_${uCaller}`).status, "pending");
+    const pairExhaust =
+      uCaller < uTargetExhaust ? `${uCaller}_${uTargetExhaust}` : `${uTargetExhaust}_${uCaller}`;
+    assert.equal(mockDb.has(`connections/${pairExhaust}`), false);
+  });
+
+  test("24. P1 Rewarded Ad Session Creation: Rate Limiting, Premium Rejection, Auth & Ban Enforcement", async () => {
+    const now = Date.now();
+    const uFree = "p1_ad_free";
+    const uPrem = "p1_ad_prem";
+    const uBanned = "p1_ad_banned";
+
+    mockDb.set(`users/${uFree}`, { userId: uFree, isPremium: false, premiumStatus: false, isBanned: false });
+    mockDb.set(`users/${uPrem}`, { userId: uPrem, isPremium: true, premiumStatus: true, isBanned: false });
+    mockDb.set(`users/${uPrem}/private/details`, { userId: uPrem, premiumExpiryDate: now + 86400000 });
+    mockDb.set(`users/${uBanned}`, { userId: uBanned, isPremium: false, isBanned: true });
+
+    const freeJwt = await createSignedMockJwt({
+      aud: "zivox-430e7",
+      iss: "https://securetoken.google.com/zivox-430e7",
+      sub: uFree,
+      exp: Math.floor(now / 1000) + 3600,
+    });
+    const premJwt = await createSignedMockJwt({
+      aud: "zivox-430e7",
+      iss: "https://securetoken.google.com/zivox-430e7",
+      sub: uPrem,
+      exp: Math.floor(now / 1000) + 3600,
+    });
+    const bannedJwt = await createSignedMockJwt({
+      aud: "zivox-430e7",
+      iss: "https://securetoken.google.com/zivox-430e7",
+      sub: uBanned,
+      exp: Math.floor(now / 1000) + 3600,
+    });
+
+    let bucketCount = 0;
+    const rateLimitedEnv = {
+      ...mockEnv,
+      RATE_LIMITER: {
+        idFromName: (name) => name,
+        get: (_id) => ({
+          async fetch(_url, init) {
+            const payload = JSON.parse(init?.body || "{}");
+            assert.equal(payload.limit, 10);
+            assert.equal(payload.windowMs, 60000);
+            bucketCount++;
+            if (bucketCount > 10) {
+              return new Response(
+                JSON.stringify({ allowed: false, error: "Rate limit exceeded. Please try again later." }),
+                { status: 429, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            return new Response(JSON.stringify({ allowed: true, count: bucketCount }), { status: 200 });
+          },
+        }),
+      },
+    };
+
+    // 1. Invalid / missing auth -> 401
+    const noAuthRes = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "MESSAGES" }),
+      }),
+      rateLimitedEnv
+    );
+    assert.equal(noAuthRes.status, 401);
+
+    // 2. Normal session creation succeeds for MESSAGES, SWIPES, SPOTLIGHT
+    for (const purpose of ["MESSAGES", "SWIPES", "SPOTLIGHT"]) {
+      const okRes = await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freeJwt}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose }),
+        }),
+        rateLimitedEnv
+      );
+      assert.equal(okRes.status, 200);
+      const okData = await okRes.json();
+      assert.equal(okData.purpose, purpose);
+      assert.equal(okData.status, "PENDING");
+    }
+
+    // 3. Exhaust remaining allowance (7 more -> 10 total), then 11th hits 429 RATE_LIMIT_EXCEEDED
+    for (let i = 0; i < 7; i++) {
+      const r = await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freeJwt}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose: "SWIPES" }),
+        }),
+        rateLimitedEnv
+      );
+      assert.equal(r.status, 200);
+    }
+    const throttledRes = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${freeJwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "SWIPES" }),
+      }),
+      rateLimitedEnv
+    );
+    assert.equal(throttledRes.status, 429);
+    assert.equal((await throttledRes.json()).code, "RATE_LIMIT_EXCEEDED");
+
+    // 4. Premium user -> 403 PREMIUM_AD_FREE (use mockEnv so rate limiter doesn't block)
+    const premRes = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${premJwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "MESSAGES" }),
+      }),
+      mockEnv
+    );
+    assert.equal(premRes.status, 403);
+    assert.equal((await premRes.json()).code, "PREMIUM_AD_FREE");
+
+    // 5. Banned user -> 403
+    const bannedRes = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bannedJwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "SWIPES" }),
+      }),
+      mockEnv
+    );
+    assert.equal(bannedRes.status, 403);
+  });
+
+  test("25. P1 Play RTDN Edge Cases: 404/410 Voided Fallback, Active Replacement Preservation, Permanent vs Retry, Malformed JWT & Invalid nbf", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const rtdnAudience = "https://sparkmeet-worker.example.workers.dev/api/v1/googlePlayRtdnWebhook";
+    const pubsubServiceEmail = "pubsub-rtdn@zivox-430e7.iam.gserviceaccount.com";
+
+    const oidcKeyPair = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"]
+    );
+    const oidcPublicJwk = await crypto.subtle.exportKey("jwk", oidcKeyPair.publicKey);
+    oidcPublicJwk.kid = "pubsub-p1-kid";
+    oidcPublicJwk.alg = "RS256";
+    oidcPublicJwk.use = "sig";
+    _setCustomGoogleOidcJwksFetcherForTesting(async () => [oidcPublicJwk]);
+
+    const rtdnEnv = {
+      ...mockEnv,
+      PUBSUB_AUDIENCE: rtdnAudience,
+      PUBSUB_PUSH_SERVICE_ACCOUNT_EMAIL: pubsubServiceEmail,
+    };
+
+    const makeOidcToken = (overrides = {}) =>
+      createSignedMockJwt(
+        {
+          iss: "https://accounts.google.com",
+          aud: rtdnAudience,
+          email: pubsubServiceEmail,
+          email_verified: true,
+          exp: nowSec + 3600,
+          nbf: nowSec - 60,
+          ...overrides,
+        },
+        { keyPair: oidcKeyPair, kid: "pubsub-p1-kid" }
+      );
+    const validOidc = await makeOidcToken();
+    const makeEnvelope = (messageId, obj) => ({
+      message: { messageId, data: toBase64Url(JSON.stringify(obj)) },
+    });
+
+    try {
+      // 1. Malformed JWT signature characters -> 401
+      const validParts = validOidc.split(".");
+      const malformedSigToken = `${validParts[0]}.${validParts[1]}.!!!not_valid_base64url!!!`;
+      const badSigRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${malformedSigToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(makeEnvelope("msg_bad_sig", { packageName: "com.aistudio.sparkmeet.app", testNotification: { version: "1.0" } })),
+        }),
+        rtdnEnv
+      );
+      assert.equal(badSigRes.status, 401);
+
+      // 2. Future nbf (> nowSec + 300) and non-numeric nbf -> 401
+      const futureNbfToken = await makeOidcToken({ nbf: nowSec + 900 });
+      const futureNbfRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${futureNbfToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(makeEnvelope("msg_future_nbf", { packageName: "com.aistudio.sparkmeet.app", testNotification: { version: "1.0" } })),
+        }),
+        rtdnEnv
+      );
+      assert.equal(futureNbfRes.status, 401);
+
+      const nonNumNbfToken = await makeOidcToken({ nbf: "tomorrow" });
+      const nonNumNbfRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${nonNumNbfToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(makeEnvelope("msg_str_nbf", { packageName: "com.aistudio.sparkmeet.app", testNotification: { version: "1.0" } })),
+        }),
+        rtdnEnv
+      );
+      assert.equal(nonNumNbfRes.status, 401);
+
+      // 3. Permanent Pub/Sub malformed payload after valid auth -> HTTP 200 permanent ack + audit lock
+      const malformedJsonRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: "{broken-json",
+        }),
+        rtdnEnv
+      );
+      assert.equal(malformedJsonRes.status, 200);
+      assert.equal((await malformedJsonRes.json()).permanentError, true);
+
+      const wrongPkgRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: JSON.stringify(makeEnvelope("msg_perm_wrong_pkg", { packageName: "com.evil.clone", testNotification: { version: "1.0" } })),
+        }),
+        rtdnEnv
+      );
+      assert.equal(wrongPkgRes.status, 200);
+      const wrongPkgData = await wrongPkgRes.json();
+      assert.equal(wrongPkgData.permanentError, true);
+      assert.equal(mockDb.get("system_locks/rtdn_msg_perm_wrong_pkg").status, "PERMANENT_REJECTED");
+
+      // 4. Voided purchase with Play API 404 -> falls back to purchase lock and revokes active user
+      const uid404 = "p1_void_404_user";
+      const tok404 = "tok_void_404_abcdef123456";
+      mockDb.set(`users/${uid404}`, { userId: uid404, isPremium: true, premiumStatus: true, premiumType: "MONTHLY" });
+      mockDb.set(`users/${uid404}/private/details`, { userId: uid404, premiumExpiryDate: now + 86400000, purchaseToken: tok404 });
+      mockDb.set(`system_locks/purchase_${tok404}`, {
+        userId: uid404,
+        packageName: "com.aistudio.sparkmeet.app",
+        subscriptionType: "MONTHLY",
+        expiryTime: now + 86400000,
+        status: "ACTIVE",
+      });
+
+      _setCustomPlayVerifierForTesting(async ({ purchaseToken }) => {
+        if (purchaseToken === tok404) {
+          const err = new Error("Not found");
+          err.statusCode = 404;
+          err.playStatus = 404;
+          throw err;
+        }
+        const err = new Error("Gone");
+        err.statusCode = 410;
+        err.playStatus = 410;
+        throw err;
+      });
+
+      const void404Res = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: JSON.stringify(
+            makeEnvelope("msg_void_404", {
+              packageName: "com.aistudio.sparkmeet.app",
+              eventTimeMillis: String(now + 1000),
+              voidedPurchaseNotification: { orderId: "GPA.404", purchaseToken: tok404 },
+            })
+          ),
+        }),
+        rtdnEnv
+      );
+      assert.equal(void404Res.status, 200);
+      const void404Data = await void404Res.json();
+      assert.equal(void404Data.fallbackLookup, true);
+      assert.equal(void404Data.playStatus, 404);
+      assert.equal(void404Data.isPremium, false);
+      assert.equal(mockDb.get(`users/${uid404}`).isPremium, false);
+      assert.equal(mockDb.get(`system_locks/purchase_${tok404}`).status, "SUBSCRIPTION_STATE_REVOKED");
+
+      // 5. Voided purchase with Play API 410 -> falls back and revokes active user
+      const uid410 = "p1_void_410_user";
+      const tok410 = "tok_void_410_abcdef123456";
+      mockDb.set(`users/${uid410}`, { userId: uid410, isPremium: true, premiumStatus: true, premiumType: "YEARLY" });
+      mockDb.set(`users/${uid410}/private/details`, { userId: uid410, premiumExpiryDate: now + 86400000, purchaseToken: tok410 });
+      mockDb.set(`system_locks/purchase_${tok410}`, {
+        userId: uid410,
+        packageName: "com.aistudio.sparkmeet.app",
+        subscriptionType: "YEARLY",
+        expiryTime: now + 86400000,
+        status: "ACTIVE",
+      });
+
+      const void410Res = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: JSON.stringify(
+            makeEnvelope("msg_void_410", {
+              packageName: "com.aistudio.sparkmeet.app",
+              eventTimeMillis: String(now + 2000),
+              voidedPurchaseNotification: { orderId: "GPA.410", purchaseToken: tok410 },
+            })
+          ),
+        }),
+        rtdnEnv
+      );
+      assert.equal(void410Res.status, 200);
+      const void410Data = await void410Res.json();
+      assert.equal(void410Data.fallbackLookup, true);
+      assert.equal(void410Data.playStatus, 410);
+      assert.equal(mockDb.get(`users/${uid410}`).isPremium, false);
+
+      // 6. Superseded old token returning 404/410 on voided notification does NOT revoke active replacement subscription
+      const uidReplaced = "p1_void_replaced_user";
+      const tokOld = "tok_void_old_superseded_1234";
+      const tokNew = "tok_void_new_active_567890";
+      mockDb.set(`users/${uidReplaced}`, { userId: uidReplaced, isPremium: true, premiumStatus: true, premiumType: "QUARTERLY" });
+      mockDb.set(`users/${uidReplaced}/private/details`, {
+        userId: uidReplaced,
+        premiumExpiryDate: now + 90 * 86400000,
+        purchaseToken: tokNew,
+      });
+      mockDb.set(`system_locks/purchase_${tokOld}`, {
+        userId: uidReplaced,
+        packageName: "com.aistudio.sparkmeet.app",
+        status: "SUPERSEDED",
+      });
+
+      const voidReplacedRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: JSON.stringify(
+            makeEnvelope("msg_void_replaced", {
+              packageName: "com.aistudio.sparkmeet.app",
+              eventTimeMillis: String(now + 3000),
+              voidedPurchaseNotification: { orderId: "GPA.OLD", purchaseToken: tokOld },
+            })
+          ),
+        }),
+        rtdnEnv
+      );
+      assert.equal(voidReplacedRes.status, 200);
+      assert.equal((await voidReplacedRes.json()).reason, "TOKEN_SUPERSEDED");
+      assert.equal(mockDb.get(`users/${uidReplaced}`).isPremium, true);
+      assert.equal(mockDb.get(`users/${uidReplaced}/private/details`).purchaseToken, tokNew);
+
+      // 7. Ownership mismatch recorded as permanent error without revoking owner
+      const tokMismatch = "tok_ownership_mismatch_9999";
+      mockDb.set(`system_locks/purchase_${tokMismatch}`, {
+        userId: "real_owner_uid",
+        packageName: "com.aistudio.sparkmeet.app",
+        status: "ACTIVE",
+      });
+      mockDb.set("users/real_owner_uid", { userId: "real_owner_uid", isPremium: true, premiumStatus: true });
+      _setCustomPlayVerifierForTesting(async ({ purchaseToken }) => {
+        if (purchaseToken === tokMismatch) {
+          return {
+            packageName: "com.aistudio.sparkmeet.app",
+            subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+            acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+            externalAccountIdentifiers: { obfuscatedExternalAccountId: "different_attacker_uid" },
+            lineItems: [{ productId: "sparkmeet_premium_monthly", expiryTime: new Date(now + 86400000).toISOString() }],
+          };
+        }
+        throw new Error("Temporary Play upstream 503 outage");
+      });
+
+      const mismatchRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: JSON.stringify(
+            makeEnvelope("msg_mismatch_1", {
+              packageName: "com.aistudio.sparkmeet.app",
+              eventTimeMillis: String(now + 4000),
+              subscriptionNotification: { version: "1.0", notificationType: 2, purchaseToken: tokMismatch },
+            })
+          ),
+        }),
+        rtdnEnv
+      );
+      assert.equal(mismatchRes.status, 200);
+      const mismatchData = await mismatchRes.json();
+      assert.equal(mismatchData.permanentError, true);
+      assert.equal(mismatchData.reason, "OWNERSHIP_MISMATCH");
+      assert.equal(mockDb.get("users/real_owner_uid").isPremium, true);
+
+      // 8. Temporary Play upstream outage returns HTTP 502 (retriable), writes NO lock, and retry succeeds
+      const uidRetry = "p1_retry_user";
+      const tokRetry = "tok_temp_retry_abcdef1234";
+      mockDb.set(`users/${uidRetry}`, { userId: uidRetry, isPremium: false, premiumStatus: false });
+      mockDb.set(`users/${uidRetry}/private/details`, { userId: uidRetry, premiumExpiryDate: 0 });
+      mockDb.set(`system_locks/purchase_${tokRetry}`, { userId: uidRetry, packageName: "com.aistudio.sparkmeet.app" });
+
+      const retryPayload = JSON.stringify(
+        makeEnvelope("msg_temp_outage_1", {
+          packageName: "com.aistudio.sparkmeet.app",
+          eventTimeMillis: String(now + 5000),
+          subscriptionNotification: { version: "1.0", notificationType: 2, purchaseToken: tokRetry },
+        })
+      );
+
+      const fail502Res = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: retryPayload,
+        }),
+        rtdnEnv
+      );
+      assert.equal(fail502Res.status, 502);
+      assert.equal(mockDb.has("system_locks/rtdn_msg_temp_outage_1"), false);
+
+      // Recovery on Pub/Sub retry -> 200 OK activates entitlement
+      _setCustomPlayVerifierForTesting(async () => ({
+        packageName: "com.aistudio.sparkmeet.app",
+        subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+        acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: uidRetry },
+        lineItems: [{ productId: "sparkmeet_premium_monthly", expiryTime: new Date(now + 86400000).toISOString() }],
+      }));
+      const recoveredRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${validOidc}`, "Content-Type": "application/json" },
+          body: retryPayload,
+        }),
+        rtdnEnv
+      );
+      assert.equal(recoveredRes.status, 200);
+      assert.equal(mockDb.get(`users/${uidRetry}`).isPremium, true);
+    } finally {
+      _setCustomPlayVerifierForTesting(null);
+      _setCustomGoogleOidcJwksFetcherForTesting(null);
+    }
+  });
+
+  test("26. Cross-Instance Swipe Transaction Retry — 409 ABORTED OCC Mock, Concurrency & Bounded Retries", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const aliceToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "occ_alice",
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set("users/occ_alice", { userId: "occ_alice", name: "Alice", isBanned: false });
+    mockDb.set("users/occ_bob", { userId: "occ_bob", name: "Bob", isBanned: false });
+    mockDb.set("users/occ_carol", { userId: "occ_carol", name: "Carol", isBanned: false });
+    mockDb.set("users/occ_alice/usage/current", {
+      dailySwipesCount: 0,
+      dailyLikesCount: 0,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+
+    function unmarshalFields(fields = {}) {
+      const out = {};
+      for (const [k, v] of Object.entries(fields)) {
+        if ("stringValue" in v) out[k] = v.stringValue;
+        else if ("integerValue" in v) out[k] = parseInt(v.integerValue, 10);
+        else if ("booleanValue" in v) out[k] = v.booleanValue;
+        else if ("doubleValue" in v) out[k] = v.doubleValue;
+        else if ("nullValue" in v) out[k] = null;
+        else if ("arrayValue" in v) out[k] = (v.arrayValue.values || []).map((x) => x.stringValue || x.integerValue);
+        else if ("mapValue" in v) out[k] = v.mapValue.fields;
+      }
+      return out;
+    }
+
+    const docVersions = new Map();
+    const activeTxMap = new Map();
+    let txCounter = 0;
+    let commitInterceptionHook = null;
+
+    function createConflictError(msg = "Firestore commit failed (HTTP 409 ABORTED)") {
+      const err = new Error(msg);
+      err.statusCode = 409;
+      err.firestoreStatus = "ABORTED";
+      return err;
+    }
+
+    _setFirestoreDriverForTesting({
+      async beginTransaction() {
+        const id = `occ_tx_${++txCounter}`;
+        activeTxMap.set(id, { id, readVersions: new Map() });
+        return id;
+      },
+      async getDocument(docPath, txId) {
+        const ver = docVersions.get(docPath) || 0;
+        if (txId && activeTxMap.has(txId)) {
+          const txObj = activeTxMap.get(txId);
+          if (!txObj.readVersions.has(docPath)) {
+            txObj.readVersions.set(docPath, ver);
+          }
+        }
+        if (!mockDb.has(docPath)) return null;
+        return {
+          name: docPath,
+          data: JSON.parse(JSON.stringify(mockDb.get(docPath))),
+        };
+      },
+      async commitWrites(writes, txId) {
+        if (commitInterceptionHook) {
+          await commitInterceptionHook(txId, writes);
+        }
+        if (txId && activeTxMap.has(txId)) {
+          const txObj = activeTxMap.get(txId);
+          for (const [path, snapshotVer] of txObj.readVersions.entries()) {
+            const currentVer = docVersions.get(path) || 0;
+            if (currentVer !== snapshotVer) {
+              activeTxMap.delete(txId);
+              throw createConflictError(`Transaction conflict on ${path} (HTTP 409 ABORTED)`);
+            }
+          }
+          activeTxMap.delete(txId);
+        }
+        for (const w of writes) {
+          if (w.update) {
+            const docPath = w.update.name.replace(/^projects\/[^/]+\/databases\/\(default\)\/documents\//, "");
+            const existing = mockDb.get(docPath) || {};
+            const unmarshalled = unmarshalFields(w.update.fields || {});
+            mockDb.set(docPath, { ...existing, ...unmarshalled });
+            docVersions.set(docPath, (docVersions.get(docPath) || 0) + 1);
+          } else if (w.delete) {
+            const docPath = w.delete.replace(/^projects\/[^/]+\/databases\/\(default\)\/documents\//, "");
+            mockDb.delete(docPath);
+            docVersions.set(docPath, (docVersions.get(docPath) || 0) + 1);
+          }
+        }
+        return { writeResults: writes.map(() => ({ updateTime: new Date().toISOString() })) };
+      },
+      async sendFcmNotification() {
+        return true;
+      },
+    });
+
+    try {
+      // A. Concurrent LIKE race between two Worker isolates: first isolate commits during second isolate's transaction,
+      // forcing HTTP 409 ABORTED; retry re-reads updated docs and returns duplicate: true with 1 total quota charge.
+      let injectedLikeRace = false;
+      commitInterceptionHook = async () => {
+        if (!injectedLikeRace) {
+          injectedLikeRace = true;
+          // Another isolate commits Alice -> Bob LIKE just before our commitWrites executes
+          mockDb.set("users/occ_alice/usage/current", {
+            dailySwipesCount: 1,
+            dailyLikesCount: 1,
+            bonusSwipesCount: 0,
+            lastResetTimestamp: now,
+          });
+          mockDb.set("users/occ_alice/sent_profile_likes/occ_bob", { likerId: "occ_alice", targetUserId: "occ_bob" });
+          mockDb.set("users/occ_bob/profile_likes/occ_alice", { likerId: "occ_alice", targetUserId: "occ_bob" });
+          mockDb.set("users/occ_alice/swipes/occ_bob", { targetUserId: "occ_bob", action: "LIKE", timestamp: now });
+          docVersions.set("users/occ_alice/usage/current", 1);
+          docVersions.set("users/occ_alice/sent_profile_likes/occ_bob", 1);
+          docVersions.set("users/occ_bob/profile_likes/occ_alice", 1);
+        }
+      };
+
+      const likeRes = await worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "occ_bob", action: "LIKE" }),
+        }),
+        mockEnv
+      );
+      assert.equal(likeRes.status, 200);
+      const likeData = await likeRes.json();
+      assert.equal(likeData.success, true);
+      assert.equal(likeData.duplicate, true);
+      assert.equal(likeData.alreadyLiked, true);
+      assert.equal(mockDb.get("users/occ_alice/usage/current").dailySwipesCount, 1);
+      assert.equal(mockDb.get("users/occ_alice/usage/current").dailyLikesCount, 1);
+
+      // B. Concurrent SUPER_LIKE race across isolates produces exactly ONE friend request, ONE notification, and 1 quota increment
+      let injectedSuperLikeRace = false;
+      const beforeTxCounter = txCounter;
+      commitInterceptionHook = async () => {
+        if (!injectedSuperLikeRace) {
+          injectedSuperLikeRace = true;
+          const prevUsage = mockDb.get("users/occ_alice/usage/current");
+          mockDb.set("users/occ_alice/usage/current", {
+            ...prevUsage,
+            dailySwipesCount: prevUsage.dailySwipesCount + 1,
+            dailyLikesCount: prevUsage.dailyLikesCount + 1,
+          });
+          mockDb.set("friend_requests/occ_alice_occ_carol", {
+            requestId: "occ_alice_occ_carol",
+            senderId: "occ_alice",
+            receiverId: "occ_carol",
+            status: "pending",
+          });
+          mockDb.set("notifications/occ_carol/items/notif_fr_occ_alice_occ_carol", {
+            notificationId: "notif_fr_occ_alice_occ_carol",
+            userId: "occ_carol",
+            actorId: "occ_alice",
+            type: "friend_request",
+          });
+          docVersions.set("users/occ_alice/usage/current", (docVersions.get("users/occ_alice/usage/current") || 0) + 1);
+          docVersions.set("friend_requests/occ_alice_occ_carol", 1);
+        }
+      };
+
+      const superRes = await worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "occ_carol", action: "SUPER_LIKE" }),
+        }),
+        mockEnv
+      );
+      assert.equal(superRes.status, 200);
+      const superData = await superRes.json();
+      assert.equal(superData.duplicate, true);
+      assert.equal(superData.alreadyPending, true);
+      assert.equal(txCounter - beforeTxCounter, 2); // Initial attempt conflicted (409) + 1 clean retry
+      assert.equal(mockDb.get("users/occ_alice/usage/current").dailySwipesCount, 2);
+
+      const carolNotifs = Array.from(mockDb.keys()).filter((k) =>
+        k.startsWith("notifications/occ_carol/items/")
+      );
+      assert.equal(carolNotifs.length, 1);
+
+      // C. Bounded retry exhaustion: continuous 409 conflicts stop after 4 attempts without consuming quota
+      mockDb.set("users/occ_dave", { userId: "occ_dave", name: "Dave", isBanned: false });
+      const attemptsStart = txCounter;
+      commitInterceptionHook = async () => {
+        throw createConflictError("Persistent HTTP 409 ABORTED");
+      };
+      const exhaustedRetryRes = await worker.fetch(
+        new Request("http://localhost/api/v1/performSwipeAction", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId: "occ_dave", action: "LIKE" }),
+        }),
+        mockEnv
+      );
+      assert.equal(exhaustedRetryRes.status, 409);
+      assert.equal(txCounter - attemptsStart, 4); // Bounded at MAX_SWIPE_TX_ATTEMPTS = 4
+      assert.equal(mockDb.get("users/occ_alice/usage/current").dailySwipesCount, 2);
+      assert.equal(mockDb.has("likes/occ_alice_occ_dave"), false);
+    } finally {
+      setupMockFirestoreDriver();
+    }
+  });
+
+  test("27. LIKE -> SUPER_LIKE Quota Semantics, Declined/Cancelled Requests & Legitimate Swipe After Unlike", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const aliceToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "sl_alice",
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set("users/sl_alice", { userId: "sl_alice", name: "Alice", isBanned: false });
+    mockDb.set("users/sl_bob", { userId: "sl_bob", name: "Bob", isBanned: false });
+    mockDb.set("users/sl_carol", { userId: "sl_carol", name: "Carol", isBanned: false });
+    mockDb.set("users/sl_dave", { userId: "sl_dave", name: "Dave", isBanned: false });
+    mockDb.set("users/sl_eve", { userId: "sl_eve", name: "Eve", isBanned: false });
+    mockDb.set("users/sl_alice/usage/current", {
+      dailySwipesCount: 49,
+      dailyLikesCount: 10,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+
+    // 1. LIKE Bob uses the last daily swipe (49 -> 50/50, dailyLikes 10 -> 11)
+    const firstLikeRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "sl_bob", action: "LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(firstLikeRes.status, 200);
+    const firstLikeData = await firstLikeRes.json();
+    assert.equal(firstLikeData.dailySwipesCount, 50);
+    assert.equal(firstLikeData.dailyLikesCount, 11);
+    assert.equal(firstLikeData.remainingSwipes, 0);
+
+    // 2. Upgrading existing active LIKE -> SUPER_LIKE succeeds WITHOUT charging a 2nd swipe or 2nd like,
+    // even when remainingSwipes == 0!
+    const upgradeRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "sl_bob", action: "SUPER_LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(upgradeRes.status, 200);
+    const upgradeData = await upgradeRes.json();
+    assert.equal(upgradeData.duplicate, false);
+    assert.equal(upgradeData.dailySwipesCount, 50);
+    assert.equal(upgradeData.dailyLikesCount, 11);
+    assert.equal(upgradeData.remainingSwipes, 0);
+    assert.equal(mockDb.get("friend_requests/sl_alice_sl_bob")?.status, "pending");
+    assert.equal(
+      mockDb.get("notifications/sl_bob/items/notif_fr_sl_alice_sl_bob")?.type,
+      "friend_request"
+    );
+
+    // 3. After unlikeProfile deletes active like docs, a subsequent LIKE is a legitimate new swipe
+    mockDb.set("users/sl_alice/usage/current", {
+      dailySwipesCount: 1,
+      dailyLikesCount: 1,
+      bonusSwipesCount: 0,
+      lastResetTimestamp: now,
+    });
+    mockDb.delete("users/sl_alice/sent_profile_likes/sl_bob");
+    mockDb.delete("users/sl_bob/profile_likes/sl_alice");
+    mockDb.delete("friend_requests/sl_alice_sl_bob");
+
+    const reLikeRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "sl_bob", action: "LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(reLikeRes.status, 200);
+    const reLikeData = await reLikeRes.json();
+    assert.equal(reLikeData.duplicate, false);
+    assert.equal(reLikeData.dailySwipesCount, 2);
+    assert.equal(reLikeData.dailyLikesCount, 2);
+
+    // 4. Declined Super Like request: does NOT recreate pending request or charge quota
+    mockDb.set("friend_requests/sl_alice_sl_carol", {
+      requestId: "sl_alice_sl_carol",
+      senderId: "sl_alice",
+      receiverId: "sl_carol",
+      status: "declined",
+    });
+    const declinedRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "sl_carol", action: "SUPER_LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(declinedRes.status, 200);
+    const declinedData = await declinedRes.json();
+    assert.equal(declinedData.duplicate, true);
+    assert.equal(mockDb.get("friend_requests/sl_alice_sl_carol").status, "declined");
+    assert.equal(mockDb.get("users/sl_alice/usage/current").dailySwipesCount, 2);
+    assert.equal(
+      mockDb.has("notifications/sl_carol/items/notif_fr_sl_alice_sl_carol"),
+      false
+    );
+
+    // 5. Cancelled Super Like request:
+    // (a) While active like exists -> restores pending request without double charge
+    mockDb.set("users/sl_alice/sent_profile_likes/sl_dave", { likerId: "sl_alice", targetUserId: "sl_dave" });
+    mockDb.set("users/sl_dave/profile_likes/sl_alice", { likerId: "sl_alice", targetUserId: "sl_dave" });
+    mockDb.set("users/sl_alice/swipes/sl_dave", { targetUserId: "sl_dave", action: "SUPER_LIKE" });
+    mockDb.set("friend_requests/sl_alice_sl_dave", {
+      requestId: "sl_alice_sl_dave",
+      senderId: "sl_alice",
+      receiverId: "sl_dave",
+      status: "cancelled",
+    });
+    const resendWithActiveLikeRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "sl_dave", action: "SUPER_LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(resendWithActiveLikeRes.status, 200);
+    const resendData = await resendWithActiveLikeRes.json();
+    assert.equal(resendData.duplicate, false);
+    assert.equal(mockDb.get("friend_requests/sl_alice_sl_dave").status, "pending");
+    assert.equal(mockDb.get("users/sl_alice/usage/current").dailySwipesCount, 2);
+
+    // (b) When user unliked (no active like) before resending cancelled request -> charges 1 legitimate swipe
+    mockDb.set("friend_requests/sl_alice_sl_eve", {
+      requestId: "sl_alice_sl_eve",
+      senderId: "sl_alice",
+      receiverId: "sl_eve",
+      status: "cancelled",
+    });
+    const resendAfterUnlikeRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "sl_eve", action: "SUPER_LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(resendAfterUnlikeRes.status, 200);
+    const resendAfterUnlikeData = await resendAfterUnlikeRes.json();
+    assert.equal(resendAfterUnlikeData.duplicate, false);
+    assert.equal(resendAfterUnlikeData.dailySwipesCount, 3);
+    assert.equal(resendAfterUnlikeData.dailyLikesCount, 3);
+    assert.equal(mockDb.get("friend_requests/sl_alice_sl_eve").status, "pending");
+
+    // 6. LIKE -> SUPER_LIKE upgrade accepting a pending incoming friend_request charges 0 extra quota
+    mockDb.set("users/sl_frank", { userId: "sl_frank", name: "Frank", isBanned: false });
+    mockDb.set("users/sl_alice/sent_profile_likes/sl_frank", { likerId: "sl_alice", targetUserId: "sl_frank" });
+    mockDb.set("users/sl_frank/profile_likes/sl_alice", { likerId: "sl_alice", targetUserId: "sl_frank" });
+    mockDb.set("users/sl_alice/swipes/sl_frank", { targetUserId: "sl_frank", action: "LIKE" });
+    mockDb.set("friend_requests/sl_frank_sl_alice", {
+      requestId: "sl_frank_sl_alice",
+      senderId: "sl_frank",
+      receiverId: "sl_alice",
+      status: "pending",
+    });
+
+    const upgradeAcceptRes = await worker.fetch(
+      new Request("http://localhost/api/v1/performSwipeAction", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: "sl_frank", action: "SUPER_LIKE" }),
+      }),
+      mockEnv
+    );
+    assert.equal(upgradeAcceptRes.status, 200);
+    const upgradeAcceptData = await upgradeAcceptRes.json();
+    assert.equal(upgradeAcceptData.duplicate, false);
+    assert.equal(upgradeAcceptData.acceptedIncoming, true);
+    assert.equal(upgradeAcceptData.isMutual, true);
+    assert.equal(upgradeAcceptData.dailySwipesCount, 3);
+    assert.equal(upgradeAcceptData.dailyLikesCount, 3);
+    assert.equal(mockDb.get("friend_requests/sl_frank_sl_alice").status, "accepted");
+    assert.ok(mockDb.get("connections/sl_alice_sl_frank"));
+    assert.ok(mockDb.get("matches/sl_alice_sl_frank"));
+    assert.ok(mockDb.get("conversations/sl_alice_sl_frank"));
+    assert.equal(
+      mockDb.get("notifications/sl_frank/items/notif_acc_sl_alice_sl_frank")?.type,
+      "request_accepted"
+    );
+  });
+
+  test("28. Superseded Token Lock Preserved When purchaseToken Empty & Rewarded Ad Limiter Missing Returns HTTP 503", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const test28Audience = "https://sparkmeet-worker.test/api/v1/googlePlayRtdnWebhook";
+    const test28Sa = "pubsub-verify@zivox-430e7.iam.gserviceaccount.com";
+    const test28Kid = "pubsub-test28-kid";
+    const oidcToken = await createSignedMockJwt(
+      {
+        iss: "https://accounts.google.com",
+        aud: test28Audience,
+        email: test28Sa,
+        email_verified: true,
+        exp: nowSec + 3600,
+      },
+      { keyPair: mockKeyPair, kid: test28Kid }
+    );
+    const publicJwk = await crypto.subtle.exportKey("jwk", mockKeyPair.publicKey);
+    publicJwk.kid = test28Kid;
+    publicJwk.alg = "RS256";
+    publicJwk.use = "sig";
+    _setCustomGoogleOidcJwksFetcherForTesting(async () => [publicJwk]);
+
+    try {
+      const uid = "superseded_empty_tok_user";
+      const oldTok = "tok_superseded_empty_private_123";
+      mockDb.set(`users/${uid}`, {
+        userId: uid,
+        isPremium: true,
+        premiumStatus: true,
+        premiumType: "YEARLY",
+      });
+      // Edge case: purchaseToken is empty on private/details even though oldTok is marked SUPERSEDED
+      mockDb.set(`users/${uid}/private/details`, {
+        userId: uid,
+        premiumExpiryDate: now + 365 * 86400000,
+        purchaseToken: "",
+      });
+      mockDb.set(`system_locks/purchase_${oldTok}`, {
+        userId: uid,
+        packageName: "com.aistudio.sparkmeet.app",
+        status: "SUPERSEDED",
+      });
+
+      _setCustomPlayVerifierForTesting(async () => ({
+        packageName: "com.aistudio.sparkmeet.app",
+        subscriptionState: "SUBSCRIPTION_STATE_EXPIRED",
+        acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: uid },
+        lineItems: [{ productId: "sparkmeet_premium_monthly", expiryTime: new Date(now - 60000).toISOString() }],
+      }));
+
+      const envelope = {
+        message: {
+          messageId: "msg_superseded_empty_1",
+          publishTime: new Date(now).toISOString(),
+          data: toBase64Url(
+            JSON.stringify({
+              version: "1.0",
+              packageName: "com.aistudio.sparkmeet.app",
+              eventTimeMillis: String(now + 1000),
+              subscriptionNotification: { version: "1.0", notificationType: 13, purchaseToken: oldTok },
+            })
+          ),
+        },
+      };
+
+      const rtdnEnv = {
+        ...mockEnv,
+        PUBSUB_AUDIENCE: test28Audience,
+        PUBSUB_PUSH_SERVICE_ACCOUNT_EMAIL: test28Sa,
+      };
+
+      const rtdnRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${oidcToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(envelope),
+        }),
+        rtdnEnv
+      );
+      assert.equal(rtdnRes.status, 200);
+      const rtdnData = await rtdnRes.json();
+      assert.equal(rtdnData.processed, false);
+      assert.equal(rtdnData.reason, "TOKEN_SUPERSEDED");
+
+      // Critical invariant: SUPERSEDED must NOT be overwritten to INACTIVE or SUBSCRIPTION_STATE_EXPIRED
+      assert.equal(mockDb.get(`system_locks/purchase_${oldTok}`).status, "SUPERSEDED");
+      assert.equal(mockDb.get(`system_locks/rtdn_msg_superseded_empty_1`).status, "SUPERSEDED_IGNORED");
+      assert.equal(mockDb.get(`users/${uid}`).isPremium, true);
+
+      // Voided purchase notification on SUPERSEDED token with empty purchaseToken also preserves state
+      const voidRes = await worker.fetch(
+        new Request("http://localhost/api/v1/googlePlayRtdnWebhook", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${oidcToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: {
+              messageId: "msg_superseded_empty_void_2",
+              publishTime: new Date(now).toISOString(),
+              data: toBase64Url(
+                JSON.stringify({
+                  version: "1.0",
+                  packageName: "com.aistudio.sparkmeet.app",
+                  eventTimeMillis: String(now + 2000),
+                  voidedPurchaseNotification: { orderId: "GPA.OLD.EMPTY", purchaseToken: oldTok },
+                })
+              ),
+            },
+          }),
+        }),
+        rtdnEnv
+      );
+      assert.equal(voidRes.status, 200);
+      assert.equal((await voidRes.json()).reason, "TOKEN_SUPERSEDED");
+      assert.equal(mockDb.get(`system_locks/purchase_${oldTok}`).status, "SUPERSEDED");
+      assert.equal(mockDb.get(`users/${uid}`).isPremium, true);
+
+      // Unavailable RATE_LIMITER on createRewardedAdSession must return HTTP 503 (never 400 or 200)
+      const userJwt = await createSignedMockJwt({
+        iss: "https://securetoken.google.com/zivox-430e7",
+        aud: "zivox-430e7",
+        sub: "rl_503_user",
+        exp: nowSec + 3600,
+      });
+      mockDb.set("users/rl_503_user", { userId: "rl_503_user", isPremium: false, isBanned: false });
+
+      const missingLimiterRes = await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userJwt}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose: "SWIPES" }),
+        }),
+        { ...mockEnv, RATE_LIMITER: undefined }
+      );
+      assert.equal(missingLimiterRes.status, 503);
+      const missingLimiterData = await missingLimiterRes.json();
+      assert.equal(missingLimiterData.code, "RATE_LIMITER_UNAVAILABLE");
+
+      const throwingLimiterRes = await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userJwt}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose: "SWIPES" }),
+        }),
+        {
+          ...mockEnv,
+          RATE_LIMITER: {
+            idFromName: (n) => n,
+            get: () => ({
+              async fetch() {
+                return new Response(JSON.stringify({ error: "DO failure" }), { status: 500 });
+              },
+            }),
+          },
+        }
+      );
+      assert.equal(throwingLimiterRes.status, 503);
+    } finally {
+      _setCustomPlayVerifierForTesting(null);
+      _setCustomGoogleOidcJwksFetcherForTesting(null);
+    }
+  });
+
+  test("29. In-App Feedback Mechanism — Auth, Validation, Server Identity/Timestamps, Deduplication, Rate Limits & Admin Access", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const aliceToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "fb_alice",
+      exp: nowSec + 3600,
+    });
+    const bannedToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "fb_banned",
+      exp: nowSec + 3600,
+    });
+    const adminToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: "fb_admin",
+      admin: true,
+      role: "admin",
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set("users/fb_alice", { userId: "fb_alice", name: "Alice", isBanned: false, isSuspended: false });
+    mockDb.set("users/fb_banned", { userId: "fb_banned", name: "Banned", isBanned: true, isSuspended: false });
+    mockDb.set("users/fb_admin", { userId: "fb_admin", name: "Admin", isAdmin: true, role: "admin" });
+
+    try {
+      // 1. Unauthenticated feedback submission -> 401
+      const unauthRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "GENERAL_FEEDBACK", message: "Great app!" }),
+        }),
+        mockEnv
+      );
+      assert.equal(unauthRes.status, 401);
+
+      // 2. Empty / whitespace / too-short message -> 400
+      for (const badMsg of ["", "   \n\t  ", "abc"]) {
+        const res = await worker.fetch(
+          new Request("http://localhost/api/v1/submitFeedback", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ category: "BUG_REPORT", message: badMsg }),
+          }),
+          mockEnv
+        );
+        assert.equal(res.status, 400);
+      }
+
+      // 3. Invalid category -> 400
+      const invalidCatRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "SQL_INJECTION", message: "Valid length message here" }),
+        }),
+        mockEnv
+      );
+      assert.equal(invalidCatRes.status, 400);
+      assert.equal((await invalidCatRes.json()).code, "INVALID_FEEDBACK_CATEGORY");
+
+      // 4. Over-max message length (> 2000 chars) -> 400
+      const overMaxRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "GENERAL_FEEDBACK", message: "x".repeat(2001) }),
+        }),
+        mockEnv
+      );
+      assert.equal(overMaxRes.status, 400);
+      assert.equal((await overMaxRes.json()).code, "FEEDBACK_MESSAGE_TOO_LONG");
+
+      // 5. Banned user -> 403
+      const bannedRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${bannedToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "GENERAL_FEEDBACK", message: "Trying to submit while banned" }),
+        }),
+        mockEnv
+      );
+      assert.equal(bannedRes.status, 403);
+
+      // 6. Authenticated valid feedback submission + spoofing protection (ignores client userId / status / createdAt)
+      const clientSubId = "sub_uuid_1234567890";
+      const validRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userId: "victim_spoofed_uid",
+            status: "RESOLVED",
+            createdAt: 1,
+            category: "CHILD_SAFETY",
+            message: "  Reporting a child safety concern in-app.  ",
+            appVersionName: "74.0",
+            appVersionCode: 74,
+            clientSubmissionId: clientSubId,
+          }),
+        }),
+        mockEnv
+      );
+      assert.equal(validRes.status, 200);
+      const validData = await validRes.json();
+      assert.equal(validData.success, true);
+      assert.equal(validData.duplicate, false);
+      assert.equal(validData.category, "CHILD_SAFETY");
+      assert.equal(validData.status, "OPEN");
+      assert.ok(validData.feedbackId.startsWith("fb_"));
+
+      const storedFeedback = mockDb.get(`feedback/${validData.feedbackId}`);
+      assert.ok(storedFeedback);
+      assert.equal(storedFeedback.userId, "fb_alice"); // Server JWT UID overrides spoofed userId
+      assert.equal(storedFeedback.status, "OPEN");
+      assert.equal(storedFeedback.isResolved, false);
+      assert.equal(storedFeedback.message, "Reporting a child safety concern in-app.");
+      assert.equal(storedFeedback.appVersionName, "74.0");
+      assert.equal(storedFeedback.appVersionCode, 74);
+      assert.ok(storedFeedback.createdAt >= now);
+
+      // Private user profile doc must NOT contain submitted feedback
+      assert.equal(mockDb.get("users/fb_alice").message, undefined);
+
+      // 7. Duplicate submission prevention (same clientSubmissionId or same content within window)
+      const dupRes1 = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            category: "CHILD_SAFETY",
+            message: "Reporting a child safety concern in-app.",
+            clientSubmissionId: clientSubId,
+          }),
+        }),
+        mockEnv
+      );
+      assert.equal(dupRes1.status, 200);
+      const dupData1 = await dupRes1.json();
+      assert.equal(dupData1.duplicate, true);
+      assert.equal(dupData1.feedbackId, validData.feedbackId);
+
+      // Content-hash repeat without clientSubmissionId also deduplicates cleanly
+      const dupRes2 = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            category: "CHILD_SAFETY",
+            message: "Reporting a child safety concern in-app.",
+          }),
+        }),
+        mockEnv
+      );
+      assert.equal(dupRes2.status, 200);
+      const dupData2 = await dupRes2.json();
+      assert.equal(dupData2.duplicate, true);
+      assert.equal(dupData2.feedbackId, validData.feedbackId);
+
+      // 8. Exact boundary length (2000 chars) succeeds
+      const maxLenRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            category: "FEATURE_REQUEST",
+            message: "m".repeat(2000),
+          }),
+        }),
+        mockEnv
+      );
+      assert.equal(maxLenRes.status, 200);
+
+      // 9. Admin access restrictions on /api/v1/resolveFeedback
+      const nonAdminResolveRes = await worker.fetch(
+        new Request("http://localhost/api/v1/resolveFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ feedbackId: validData.feedbackId, action: "RESOLVED" }),
+        }),
+        mockEnv
+      );
+      assert.equal(nonAdminResolveRes.status, 403);
+
+      const adminResolveRes = await worker.fetch(
+        new Request("http://localhost/api/v1/resolveFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            feedbackId: validData.feedbackId,
+            action: "RESOLVED",
+            notes: "Reviewed by child safety team",
+          }),
+        }),
+        mockEnv
+      );
+      assert.equal(adminResolveRes.status, 200);
+      const resolvedFeedback = mockDb.get(`feedback/${validData.feedbackId}`);
+      assert.equal(resolvedFeedback.status, "RESOLVED");
+      assert.equal(resolvedFeedback.isResolved, true);
+      assert.equal(resolvedFeedback.reviewedBy, "fb_admin");
+
+      // 10. Rate limiting enforcement & fail-closed behavior
+      _setCustomRateLimiterForTesting(async () => {
+        throw new Error("Rate limit exceeded. Please try again later.");
+      });
+      const rateLimitedRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "GENERAL_FEEDBACK", message: "Rate limited check" }),
+        }),
+        mockEnv
+      );
+      assert.equal(rateLimitedRes.status, 429);
+
+      _setCustomRateLimiterForTesting(null);
+      const missingLimiterRes = await worker.fetch(
+        new Request("http://localhost/api/v1/submitFeedback", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "GENERAL_FEEDBACK", message: "Missing limiter check" }),
+        }),
+        { ...mockEnv, RATE_LIMITER: undefined }
+      );
+      assert.equal(missingLimiterRes.status, 503);
+    } finally {
+      _setCustomRateLimiterForTesting(null);
+    }
+  });
+
+  test("30. Rewarded Ad SSV — Official Verifier Keys URL, Tink Decoded Query Signature, Key Rotation, Conflict Retry & Expiry", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const uid = "ssv_fix_u1";
+    const userToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: uid,
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set(`users/${uid}`, { userId: uid, name: "SSV Fix User", isPremium: false, isBanned: false });
+    mockDb.set(`users/${uid}/usage/current`, {
+      lastResetTimestamp: now,
+      dailySwipesCount: 50,
+      bonusSwipesCount: 0,
+      dailyMessagesSentCount: 0,
+      bonusMessagesCount: 0,
+    });
+
+    // 1. Verify wrangler.toml configures Google's official resolving www.gstatic.com verifier-keys URL
+    const wranglerToml = fs.readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+    assert.match(
+      wranglerToml,
+      /ADMOB_SSV_KEY_SERVER_URL\s*=\s*"https:\/\/www\.gstatic\.com\/admob\/reward\/verifier-keys\.json"/
+    );
+    assert.doesNotMatch(wranglerToml, /admob\.gstatic\.com/);
+
+    // Helper: DER encoder for Web Crypto P1363 ECDSA signatures
+    function p1363ToDer(p1363) {
+      const rRaw = p1363.slice(0, 32);
+      const sRaw = p1363.slice(32, 64);
+      const encodeInt = (bytes) => {
+        let i = 0;
+        while (i < bytes.length - 1 && bytes[i] === 0) i++;
+        const trimmed = bytes.slice(i);
+        const needsPad = (trimmed[0] & 0x80) !== 0;
+        const out = new Uint8Array(2 + (needsPad ? 1 : 0) + trimmed.length);
+        out[0] = 0x02;
+        out[1] = trimmed.length + (needsPad ? 1 : 0);
+        if (needsPad) out[2] = 0x00;
+        out.set(trimmed, 2 + (needsPad ? 1 : 0));
+        return out;
+      };
+      const rDer = encodeInt(rRaw);
+      const sDer = encodeInt(sRaw);
+      const der = new Uint8Array(2 + rDer.length + sDer.length);
+      der[0] = 0x30;
+      der[1] = rDer.length + sDer.length;
+      der.set(rDer, 2);
+      der.set(sDer, 2 + rDer.length);
+      return der;
+    }
+
+    const oldKeyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"]
+    );
+    const rotatedKeyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"]
+    );
+    const exportPem = async (pubKey) => {
+      const spki = await crypto.subtle.exportKey("spki", pubKey);
+      return `-----BEGIN PUBLIC KEY-----\n${btoa(String.fromCharCode(...new Uint8Array(spki)))}\n-----END PUBLIC KEY-----`;
+    };
+    const oldPem = await exportPem(oldKeyPair.publicKey);
+    const rotatedPem = await exportPem(rotatedKeyPair.publicKey);
+
+    try {
+      // 2. Create SWIPES session
+      const createRes = await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose: "SWIPES" }),
+        }),
+        mockEnv
+      );
+      assert.equal(createRes.status, 200);
+      const sessionId = (await createRes.json()).sessionId;
+
+      // Prime cache with only old key 1001, then simulate Google key rotation returning new key 3335741209 on refresh
+      let keyFetchCalls = 0;
+      _setCustomAdmobKeyFetcherForTesting(async () => {
+        keyFetchCalls += 1;
+        if (keyFetchCalls === 1) {
+          return [{ keyId: 1001, pem: oldPem }];
+        }
+        return [
+          { keyId: 1001, pem: oldPem },
+          { keyId: 3335741209, pem: rotatedPem },
+        ];
+      });
+
+      // Sign the percent-decoded query string (matching Google AdMob URI.getQuery(): %3A -> :)
+      // while the HTTP request uses %3A-encoded custom_data and includes user_id & transaction_id.
+      const txId = "tx_admob_998877";
+      const rawEncodedPrefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+        `${sessionId}:${uid}`
+      )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=${txId}&user_id=${uid}`;
+      const decodedPrefix = decodeURIComponent(rawEncodedPrefix);
+
+      const sigP1363 = new Uint8Array(
+        await crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          rotatedKeyPair.privateKey,
+          new TextEncoder().encode(decodedPrefix)
+        )
+      );
+      const sigDerB64Url = toBase64Url(p1363ToDer(sigP1363));
+
+      // Mismatched user_id must be rejected (403)
+      const mismatchRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${rawEncodedPrefix.replace(
+            `user_id=${uid}`,
+            "user_id=attacker_uid"
+          )}&signature=${sigDerB64Url}&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(mismatchRes.status, 403);
+
+      // Prime key cache with stale key 1001 via an unrelated lookup before testing rotation refresh
+      const unknownKeyRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${rawEncodedPrefix}&signature=${sigDerB64Url}&key_id=777777`
+        ),
+        mockEnv
+      );
+      assert.equal(unknownKeyRes.status, 400);
+      assert.equal(keyFetchCalls, 2);
+
+      // Simulate one Firestore ABORTED (409) transaction conflict on commitWrites, then succeed on retry
+      _setCustomAdmobKeyFetcherForTesting(null);
+      keyFetchCalls = 0;
+      _setCustomAdmobKeyFetcherForTesting(async () => {
+        keyFetchCalls += 1;
+        return keyFetchCalls === 1
+          ? [{ keyId: 1001, pem: oldPem }]
+          : [{ keyId: 3335741209, pem: rotatedPem }];
+      });
+
+      let commitAttempt = 0;
+      _setFirestoreDriverForTesting({
+        async getDocument(docPath) {
+          if (!mockDb.has(docPath)) return null;
+          return { name: docPath, data: JSON.parse(JSON.stringify(mockDb.get(docPath))) };
+        },
+        async beginTransaction() {
+          return `tx_${Date.now()}_${Math.random()}`;
+        },
+        async commitWrites(writes) {
+          commitAttempt += 1;
+          if (commitAttempt === 1) {
+            const conflictErr = new Error("Firestore commitWrites failed HTTP 409: ABORTED");
+            conflictErr.statusCode = 409;
+            throw conflictErr;
+          }
+          for (const w of writes) {
+            if (w.update) {
+              const docPath = w.update.name.replace(/^projects\/[^/]+\/databases\/\(default\)\/documents\//, "");
+              const existing = mockDb.get(docPath) || {};
+              const unmarshalled = {};
+              for (const [k, v] of Object.entries(w.update.fields || {})) {
+                if ("stringValue" in v) unmarshalled[k] = v.stringValue;
+                else if ("integerValue" in v) unmarshalled[k] = parseInt(v.integerValue, 10);
+                else if ("booleanValue" in v) unmarshalled[k] = v.booleanValue;
+                else if ("doubleValue" in v) unmarshalled[k] = v.doubleValue;
+                else if ("nullValue" in v) unmarshalled[k] = null;
+              }
+              mockDb.set(docPath, { ...existing, ...unmarshalled });
+            }
+          }
+          return { writeResults: [] };
+        },
+        async sendFcmNotification() {
+          return true;
+        },
+      });
+
+      // Valid SSV callback: refreshes rotated key (keyFetchCalls=2), verifies decoded query sig,
+      // retries transient 409 conflict, grants +5 swipes ONCE, and records transaction_id.
+      const okSsvRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${rawEncodedPrefix}&signature=${sigDerB64Url}&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(okSsvRes.status, 200);
+      assert.equal(await okSsvRes.text(), "OK");
+      assert.equal(keyFetchCalls, 2);
+      assert.equal(commitAttempt, 2);
+      assert.equal(mockDb.get(`users/${uid}/usage/current`).bonusSwipesCount, 5);
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${sessionId}`).status, "REWARDED");
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${sessionId}`).adMobTransactionId, txId);
+
+      // Replay callback is idempotent and must NOT grant another +5 swipes
+      const replayRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${rawEncodedPrefix}&signature=${sigDerB64Url}&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(replayRes.status, 200);
+      assert.equal(mockDb.get(`users/${uid}/usage/current`).bonusSwipesCount, 5);
+
+      // Polling session confirms REWARDED and remainingSwipes = 5
+      const statusRes = await worker.fetch(
+        new Request("http://localhost/api/v1/getRewardedAdSessionStatus", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId }),
+        }),
+        mockEnv
+      );
+      assert.equal(statusRes.status, 200);
+      const statusJson = await statusRes.json();
+      assert.equal(statusJson.status, "REWARDED");
+      assert.equal(statusJson.bonusSwipesCount, 5);
+      assert.equal(statusJson.remainingSwipes, 5);
+
+      // Expired session reports EXPIRED on status poll and 410 on SSV callback
+      const expSessionId = "ssv_expired_check_1";
+      mockDb.set(`rewarded_ad_sessions/${expSessionId}`, {
+        sessionId: expSessionId,
+        userId: uid,
+        purpose: "SWIPES",
+        rewardAmount: 5,
+        status: "PENDING",
+        createdAt: now - 20 * 60 * 1000,
+        expiresAt: now - 1000,
+      });
+      const expPollRes = await worker.fetch(
+        new Request("http://localhost/api/v1/getRewardedAdSessionStatus", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: expSessionId }),
+        }),
+        mockEnv
+      );
+      assert.equal(expPollRes.status, 200);
+      assert.equal((await expPollRes.json()).status, "EXPIRED");
+
+      const expPrefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+        `${expSessionId}:${uid}`
+      )}`;
+      const expSig = toBase64Url(
+        p1363ToDer(
+          new Uint8Array(
+            await crypto.subtle.sign(
+              { name: "ECDSA", hash: "SHA-256" },
+              rotatedKeyPair.privateKey,
+              new TextEncoder().encode(expPrefix)
+            )
+          )
+        )
+      );
+      const expSsvRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${expPrefix}&signature=${expSig}&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(expSsvRes.status, 410);
+
+      // Key server fetch failure returns 503 (so AdMob retries) instead of 400
+      _setCustomAdmobKeyFetcherForTesting(async () => {
+        const err = new Error("Upstream verifier-keys temporarily unreachable");
+        err.statusCode = 503;
+        throw err;
+      });
+      const outageRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${rawEncodedPrefix}&signature=${sigDerB64Url}&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(outageRes.status, 503);
+    } finally {
+      _setCustomAdmobKeyFetcherForTesting(null);
+      setupMockFirestoreDriver();
+    }
+  });
+
+  test("31. AdMob SSV Production Compatibility — Both Configured Ad Units, Explicit Allowlist, Strict Parameter Order & Transaction Replay Lock", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const uid = "ssv_compat_u1";
+    const userToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: uid,
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set(`users/${uid}`, { userId: uid, name: "SSV Compat User", isPremium: false, isBanned: false });
+    mockDb.set(`users/${uid}/usage/current`, {
+      lastResetTimestamp: now,
+      dailySwipesCount: 50,
+      bonusSwipesCount: 0,
+      dailyMessagesSentCount: 0,
+      bonusMessagesCount: 0,
+    });
+
+    const ecKeyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"]
+    );
+    const spki = await crypto.subtle.exportKey("spki", ecKeyPair.publicKey);
+    const pem = `-----BEGIN PUBLIC KEY-----\n${btoa(String.fromCharCode(...new Uint8Array(spki)))}\n-----END PUBLIC KEY-----`;
+    _setCustomAdmobKeyFetcherForTesting(async () => [{ keyId: 3335741209, pem }]);
+
+    const signPrefix = async (prefix) => {
+      const sigP1363 = new Uint8Array(
+        await crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          ecKeyPair.privateKey,
+          new TextEncoder().encode(prefix)
+        )
+      );
+      return toBase64Url(sigP1363);
+    };
+
+    try {
+      // 1. Strict parameter order: key_id before signature or extra unsigned params after signature MUST fail (400)
+      const badOrderRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data=s1%3A${uid}&key_id=3335741209&signature=AAAA`
+        ),
+        mockEnv
+      );
+      assert.equal(badOrderRes.status, 400);
+      assert.equal(await badOrderRes.text(), "Invalid AdMob SSV parameter order");
+
+      const trailingUnsignedRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data=s1%3A${uid}&signature=AAAA&key_id=3335741209&extra_unsigned=1`
+        ),
+        mockEnv
+      );
+      assert.equal(trailingUnsignedRes.status, 400);
+      assert.equal(await trailingUnsignedRes.text(), "Invalid AdMob SSV parameter order");
+
+      // Duplicate signed query key MUST fail (400)
+      const dupKeyRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&ad_unit=5534983962&custom_data=s1%3A${uid}&signature=AAAA&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(dupKeyRes.status, 400);
+      assert.equal(await dupKeyRes.text(), "Duplicate AdMob SSV query parameter");
+
+      // 2. Explicit allowlist rejects banner/interstitial/foreign/arbitrary ad units (403)
+      for (const disallowedUnit of [
+        "1234567890",
+        "5950677707", // Banner
+        "2665772880", // Interstitial
+        "ca-app-pub-0000000000000000/3324514369",
+      ]) {
+        const res = await worker.fetch(
+          new Request(
+            `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=${encodeURIComponent(
+              disallowedUnit
+            )}&custom_data=s1%3A${uid}&signature=AAAA&key_id=3335741209`
+          ),
+          mockEnv
+        );
+        assert.equal(res.status, 403);
+        assert.equal(await res.text(), "Unexpected AdMob rewarded ad unit");
+      }
+
+      // 3. Fallback Rewarded Interstitial numeric ad_unit (`5534983962`) works with valid signature and credits +5 swipes ONCE
+      const s1Create = await (
+        await worker.fetch(
+          new Request("http://localhost/api/v1/createRewardedAdSession", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ purpose: "SWIPES" }),
+          }),
+          mockEnv
+        )
+      ).json();
+      const txInterstitial = "tx_rewarded_interstitial_1";
+      const interstitialPrefix = `ad_network=5450213213286189855&ad_unit=5534983962&custom_data=${encodeURIComponent(
+        `${s1Create.sessionId}:${uid}`
+      )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=${txInterstitial}&user_id=${uid}`;
+      const interstitialSig = await signPrefix(interstitialPrefix);
+
+      const okInterstitialRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${interstitialPrefix}&signature=${interstitialSig}&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(okInterstitialRes.status, 200);
+      assert.equal(mockDb.get(`users/${uid}/usage/current`).bonusSwipesCount, 5);
+      assert.ok(mockDb.get(`system_locks/admob_ssv_tx_${txInterstitial}`));
+
+      // 4. Cross-session replay of the same transaction_id MUST acknowledge with HTTP 200, log a security warning,
+      // and MUST NOT grant extra swipes or modify the target reward session
+      const s2Create = await (
+        await worker.fetch(
+          new Request("http://localhost/api/v1/createRewardedAdSession", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ purpose: "SWIPES" }),
+          }),
+          mockEnv
+        )
+      ).json();
+      const replayTxPrefix = `ad_network=5450213213286189855&ad_unit=${encodeURIComponent(
+        "ca-app-pub-5099694882796983/5534983962"
+      )}&custom_data=${encodeURIComponent(
+        `${s2Create.sessionId}:${uid}`
+      )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=${txInterstitial}&user_id=${uid}`;
+      const replayTxSig = await signPrefix(replayTxPrefix);
+      const capturedWarnings = [];
+      const originalWarn = console.warn;
+      console.warn = (...args) => capturedWarnings.push(args.map(String).join(" "));
+      let dupTxRes;
+      try {
+        dupTxRes = await worker.fetch(
+          new Request(
+            `http://localhost/api/v1/admobRewardedSsvCallback?${replayTxPrefix}&signature=${replayTxSig}&key_id=3335741209`
+          ),
+          mockEnv
+        );
+      } finally {
+        console.warn = originalWarn;
+      }
+      assert.equal(dupTxRes.status, 200);
+      assert.equal(await dupTxRes.text(), "OK (duplicate transaction_id ignored)");
+      assert.equal(mockDb.get(`users/${uid}/usage/current`).bonusSwipesCount, 5);
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${s2Create.sessionId}`).status, "PENDING");
+      assert.equal(capturedWarnings.length, 1);
+      const replayLog = JSON.parse(capturedWarnings[0]);
+      assert.equal(replayLog.event, "ADMOB_SSV_CROSS_SESSION_TRANSACTION_REPLAY");
+      assert.equal(replayLog.transactionId, txInterstitial);
+      assert.equal(replayLog.incomingSessionId, s2Create.sessionId);
+      assert.equal(replayLog.originalSessionId, s1Create.sessionId);
+
+      // 5. Full publisher-prefixed rewarded ad_unit format (`ca-app-pub-5099694882796983/3324514369`) also succeeds for fresh transaction
+      const fullPrimaryPrefix = `ad_network=5450213213286189855&ad_unit=${encodeURIComponent(
+        "ca-app-pub-5099694882796983/3324514369"
+      )}&custom_data=${encodeURIComponent(
+        `${s2Create.sessionId}:${uid}`
+      )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=tx_full_primary_2&user_id=${uid}`;
+      const fullPrimarySig = await signPrefix(fullPrimaryPrefix);
+      const okFullPrimaryRes = await worker.fetch(
+        new Request(
+          `http://localhost/api/v1/admobRewardedSsvCallback?${fullPrimaryPrefix}&signature=${fullPrimarySig}&key_id=3335741209`
+        ),
+        mockEnv
+      );
+      assert.equal(okFullPrimaryRes.status, 200);
+      assert.equal(mockDb.get(`users/${uid}/usage/current`).bonusSwipesCount, 10);
+    } finally {
+      _setCustomAdmobKeyFetcherForTesting(null);
+    }
+  });
+
+  test("32. Concurrent AdMob SSV Callbacks — OCC Conflict Detection, Bounded Retry & Exactly-Once +5 Reward", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const uid = "ssv_occ_u1";
+    const userToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: uid,
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set(`users/${uid}`, { userId: uid, name: "SSV OCC User", isPremium: false, isBanned: false });
+    mockDb.set(`users/${uid}/usage/current`, {
+      lastResetTimestamp: now,
+      dailySwipesCount: 50,
+      bonusSwipesCount: 0,
+      dailyMessagesSentCount: 0,
+      bonusMessagesCount: 0,
+    });
+
+    const createRes = await worker.fetch(
+      new Request("http://localhost/api/v1/createRewardedAdSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "SWIPES" }),
+      }),
+      mockEnv
+    );
+    assert.equal(createRes.status, 200);
+    const { sessionId } = await createRes.json();
+
+    const ecKeyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"]
+    );
+    const spki = await crypto.subtle.exportKey("spki", ecKeyPair.publicKey);
+    const pem = `-----BEGIN PUBLIC KEY-----\n${btoa(String.fromCharCode(...new Uint8Array(spki)))}\n-----END PUBLIC KEY-----`;
+    _setCustomAdmobKeyFetcherForTesting(async () => [{ keyId: 3335741209, pem }]);
+
+    const txId = "tx_concurrent_occ_1";
+    const signedPrefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+      `${sessionId}:${uid}`
+    )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=${txId}&user_id=${uid}`;
+    const sigP1363 = new Uint8Array(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        ecKeyPair.privateKey,
+        new TextEncoder().encode(signedPrefix)
+      )
+    );
+    const sigB64Url = toBase64Url(sigP1363);
+    const callbackUrl = `http://localhost/api/v1/admobRewardedSsvCallback?${signedPrefix}&signature=${sigB64Url}&key_id=3335741209`;
+
+    const docVersions = new Map();
+    const activeTxMap = new Map();
+    let txCounter = 0;
+    let commitSuccessCount = 0;
+    let commitConflictCount = 0;
+
+    // Barrier guarantees both Promise.all handlers acquire their initial snapshots before either commits
+    let initialReadsCompleted = 0;
+    let releaseCommitBarrier;
+    const commitBarrier = new Promise((resolve) => {
+      releaseCommitBarrier = resolve;
+    });
+
+    function unmarshalFields(fields = {}) {
+      const out = {};
+      for (const [k, v] of Object.entries(fields)) {
+        if ("stringValue" in v) out[k] = v.stringValue;
+        else if ("integerValue" in v) out[k] = parseInt(v.integerValue, 10);
+        else if ("booleanValue" in v) out[k] = v.booleanValue;
+        else if ("doubleValue" in v) out[k] = v.doubleValue;
+        else if ("nullValue" in v) out[k] = null;
+      }
+      return out;
+    }
+
+    _setFirestoreDriverForTesting({
+      async beginTransaction() {
+        const id = `ssv_occ_tx_${++txCounter}`;
+        activeTxMap.set(id, { id, readVersions: new Map(), committedReads: 0 });
+        return id;
+      },
+      async getDocument(docPath, txIdParam) {
+        const ver = docVersions.get(docPath) || 0;
+        if (txIdParam && activeTxMap.has(txIdParam)) {
+          const txObj = activeTxMap.get(txIdParam);
+          if (!txObj.readVersions.has(docPath)) {
+            txObj.readVersions.set(docPath, ver);
+          }
+          if (
+            (txIdParam === "ssv_occ_tx_1" || txIdParam === "ssv_occ_tx_2") &&
+            docPath === `users/${uid}/usage/current`
+          ) {
+            initialReadsCompleted += 1;
+            if (initialReadsCompleted >= 2) {
+              releaseCommitBarrier();
+            }
+          }
+        }
+        if (!mockDb.has(docPath)) return null;
+        return {
+          name: docPath,
+          data: JSON.parse(JSON.stringify(mockDb.get(docPath))),
+        };
+      },
+      async commitWrites(writes, txIdParam) {
+        if (txIdParam === "ssv_occ_tx_1" || txIdParam === "ssv_occ_tx_2") {
+          await commitBarrier;
+        }
+        if (txIdParam && activeTxMap.has(txIdParam)) {
+          const txObj = activeTxMap.get(txIdParam);
+          for (const [path, snapshotVer] of txObj.readVersions.entries()) {
+            const currentVer = docVersions.get(path) || 0;
+            if (currentVer !== snapshotVer) {
+              activeTxMap.delete(txIdParam);
+              commitConflictCount += 1;
+              const err = new Error(`Transaction conflict on ${path} (HTTP 409 ABORTED)`);
+              err.statusCode = 409;
+              err.firestoreStatus = "ABORTED";
+              throw err;
+            }
+          }
+          activeTxMap.delete(txIdParam);
+        }
+        commitSuccessCount += 1;
+        for (const w of writes) {
+          if (w.update) {
+            const docPath = w.update.name.replace(/^projects\/[^/]+\/databases\/\(default\)\/documents\//, "");
+            const existing = mockDb.get(docPath) || {};
+            const unmarshalled = unmarshalFields(w.update.fields || {});
+            mockDb.set(docPath, { ...existing, ...unmarshalled });
+            docVersions.set(docPath, (docVersions.get(docPath) || 0) + 1);
+          }
+        }
+        return { writeResults: writes.map(() => ({ updateTime: new Date().toISOString() })) };
+      },
+      async sendFcmNotification() {
+        return true;
+      },
+    });
+
+    try {
+      const [res1, res2] = await Promise.all([
+        worker.fetch(new Request(callbackUrl), mockEnv),
+        worker.fetch(new Request(callbackUrl), mockEnv),
+      ]);
+
+      assert.equal(res1.status, 200);
+      assert.equal(res2.status, 200);
+
+      const bodies = [await res1.text(), await res2.text()].sort();
+      assert.deepEqual(bodies, ["OK", "OK (already rewarded)"]);
+
+      assert.equal(commitSuccessCount, 1);
+      assert.equal(commitConflictCount, 1);
+      assert.equal(mockDb.get(`users/${uid}/usage/current`).bonusSwipesCount, 5);
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${sessionId}`).status, "REWARDED");
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${sessionId}`).adMobTransactionId, txId);
+      assert.equal(mockDb.get(`system_locks/admob_ssv_tx_${txId}`).sessionId, sessionId);
+    } finally {
+      _setCustomAdmobKeyFetcherForTesting(null);
+      setupMockFirestoreDriver();
+    }
+  });
 });
 
-});
+

@@ -31,20 +31,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdView
 
 @Composable
 fun NativeAdCardView(
     isPremium: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isAdAllowed: Boolean = !isPremium
 ) {
-    if (isPremium) return
-
     val context = LocalContext.current
+    val manager = remember(context) { AdMobManager.getInstance(context) }
+    val entitlementStatus by manager.entitlementStatusFlow.collectAsStateWithLifecycle()
+    val canDisplayAd = !isPremium && isAdAllowed && entitlementStatus == AdEntitlementStatus.FREE
+
     var nativeAdState by remember { mutableStateOf<NativeAd?>(null) }
     var isFailed by remember { mutableStateOf(false) }
-    var isDisposed by remember { mutableStateOf(false) }
 
     val surfaceColor = MaterialTheme.colorScheme.surface
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface
@@ -53,22 +56,32 @@ fun NativeAdCardView(
     val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
     val outlineColor = MaterialTheme.colorScheme.outline
 
-    DisposableEffect(Unit) {
-        val manager = AdMobManager.getInstance(context)
+    DisposableEffect(canDisplayAd) {
+        if (!canDisplayAd) {
+            try {
+                nativeAdState?.destroy()
+                nativeAdState = null
+            } catch (e: Exception) {
+                Log.e("NativeAdCardView", "Error destroying native ad", e)
+            }
+            return@DisposableEffect onDispose {}
+        }
+        var disposed = false
+        isFailed = false
         manager.loadNativeAd(
             onAdLoaded = { ad ->
-                if (!isDisposed) {
+                if (!disposed && !isPremium && isAdAllowed && manager.isAdLoadingAllowed()) {
                     nativeAdState = ad
                 } else {
                     try { ad.destroy() } catch (_: Exception) {}
                 }
             },
             onAdFailed = {
-                if (!isDisposed) isFailed = true
+                if (!disposed) isFailed = true
             }
         )
         onDispose {
-            isDisposed = true
+            disposed = true
             try {
                 nativeAdState?.destroy()
                 nativeAdState = null
@@ -78,7 +91,7 @@ fun NativeAdCardView(
         }
     }
 
-    if (isFailed || isPremium) return
+    if (!canDisplayAd || isFailed) return
 
     val nativeAd = nativeAdState
 

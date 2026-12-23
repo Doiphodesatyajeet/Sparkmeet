@@ -9,6 +9,11 @@ import com.example.config.DevNoticeUiState
 import com.example.config.FirebaseDevNoticeRemoteSource
 import com.example.config.SharedPreferencesDevNoticeDismissStore
 import com.example.data.model.AppNotification
+import com.example.data.model.FeedbackCategory
+import com.example.data.model.InAppFeedbackSubmissionState
+import com.example.data.model.PremiumAvatarFrame
+import com.example.data.model.PremiumProfileDecoration
+import com.example.data.model.PremiumThemeStyle
 import com.example.data.model.UserPresence
 import com.example.data.model.UserProfile
 import com.example.data.preferences.ThemeMode
@@ -18,6 +23,7 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.NotificationRepository
 import com.example.data.repository.SafetyRepository
 import com.example.data.repository.UserRepository
+import java.util.UUID
 import com.example.util.SparkSoundManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -40,6 +46,13 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     private val presenceCoordinator = PresenceCoordinator(userRepository.createPresenceBackend())
     private val notificationRepository = NotificationRepository()
     private val safetyRepository = SafetyRepository()
+    private val inAppFeedbackCoordinator = InAppFeedbackCoordinator(
+        submitBlock = { category, message, clientSubmissionId ->
+            safetyRepository.submitInAppFeedback(category, message, clientSubmissionId)
+        },
+        scope = viewModelScope
+    )
+    val feedbackSubmissionState: StateFlow<InAppFeedbackSubmissionState> = inAppFeedbackCoordinator.state
     private val preferenceManager = ThemePreferenceManager(application)
 
     private val devNoticeManager = DevNoticeManager(
@@ -58,12 +71,18 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     val onboardingSeen: StateFlow<Boolean> = preferenceManager.onboardingSeen
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    val spotlightUntilMs: StateFlow<Long> = preferenceManager.spotlightUntilMs
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
-
     val notificationPermissionPrompted: StateFlow<Boolean?> = preferenceManager.notificationPermissionPrompted
         .map<Boolean, Boolean?> { it }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val premiumThemeStyle: StateFlow<PremiumThemeStyle> = preferenceManager.premiumThemeStyle
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumThemeStyle.OBSIDIAN_GOLD)
+
+    val premiumAvatarFrame: StateFlow<PremiumAvatarFrame> = preferenceManager.premiumAvatarFrame
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumAvatarFrame.CLASSIC_GOLD)
+
+    val premiumProfileDecoration: StateFlow<PremiumProfileDecoration> = preferenceManager.premiumProfileDecoration
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumProfileDecoration.STANDARD)
 
     private val _isAuthenticated = MutableStateFlow(authRepository.currentFirebaseUser != null)
     val isAuthenticated: StateFlow<Boolean> = _isAuthenticated.asStateFlow()
@@ -196,6 +215,58 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun saveOnboardingStepProgress(
+        stepCompleted: Int,
+        name: String,
+        username: String,
+        birthDate: String,
+        gender: String,
+        interestedIn: String,
+        city: String,
+        country: String,
+        interests: List<String>,
+        bio: String,
+        newPhotoUri: Uri?,
+        clearPhoto: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) {
+        val uid = authRepository.currentUserId ?: return onComplete(false)
+        val snapshot = _currentUser.value
+        viewModelScope.launch {
+            _isProfileSaving.value = true
+            val result = userRepository.saveOnboardingStepProgress(
+                uid = uid,
+                currentProfile = snapshot,
+                stepCompleted = stepCompleted,
+                name = name,
+                username = username,
+                birthDate = birthDate,
+                gender = gender,
+                interestedIn = interestedIn,
+                city = city,
+                country = country,
+                interests = interests,
+                bio = bio,
+                newPhotoUri = newPhotoUri,
+                clearPhoto = clearPhoto
+            )
+            _isProfileSaving.value = false
+            result.fold(
+                onSuccess = { updated ->
+                    if (updated.effectiveBirthDate.isNotBlank()) {
+                        cachedPrivateBirthDate = updated.effectiveBirthDate
+                    }
+                    _currentUser.value = updated
+                    onComplete(true)
+                },
+                onFailure = { err ->
+                    showMessage(err.message ?: "Could not save progress. Please try again.")
+                    onComplete(false)
+                }
+            )
+        }
+    }
+
     fun saveProfile(
         name: String,
         username: String,
@@ -208,6 +279,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         newPhotoUri: Uri?,
         gender: String = "",
         birthDate: String = "",
+        interestedIn: String = _currentUser.value.interestedIn,
+        clearPhoto: Boolean = false,
         onComplete: (Boolean) -> Unit
     ) {
         val uid = authRepository.currentUserId ?: return onComplete(false)
@@ -226,7 +299,9 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
                 existingPhotoUrl = _currentUser.value.primaryPhotoUrl,
                 newPhotoUri = newPhotoUri,
                 gender = gender,
-                birthDate = birthDate
+                birthDate = birthDate,
+                interestedIn = interestedIn,
+                clearPhoto = clearPhoto
             )
             _isProfileSaving.value = false
             result.fold(
@@ -260,13 +335,6 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     fun markOnboardingSeen() {
         viewModelScope.launch {
             preferenceManager.setOnboardingSeen(true)
-        }
-    }
-
-    fun activateProfileSpotlight() {
-        viewModelScope.launch {
-            preferenceManager.activateProfileSpotlight(30 * 60 * 1000L)
-            showMessage("Profile Spotlight active for 30 minutes!")
         }
     }
 
@@ -315,10 +383,30 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val res = safetyRepository.submitReport(uid, reportedUserId, reportedPostId, reason, details)
             res.fold(
-                onSuccess = { showMessage("Report submitted. Thank you for keeping Matang Connect safe.") },
+                onSuccess = { showMessage("Report submitted. Thank you for keeping SparkMeet safe.") },
                 onFailure = { showMessage("Failed to submit report. Please try again.") }
             )
         }
+    }
+
+    fun submitInAppFeedback(
+        category: FeedbackCategory,
+        message: String,
+        clientSubmissionId: String = UUID.randomUUID().toString()
+    ) {
+        if (authRepository.currentUserId.isNullOrBlank()) {
+            showMessage("Please sign in to send feedback.")
+            return
+        }
+        inAppFeedbackCoordinator.submit(
+            category = category,
+            message = message,
+            clientSubmissionId = clientSubmissionId
+        )
+    }
+
+    fun resetFeedbackSubmissionState() {
+        inAppFeedbackCoordinator.reset()
     }
 
     fun onAppForegroundChanged(isForeground: Boolean) {
@@ -383,5 +471,23 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearMessage() {
         _feedbackMessage.value = null
+    }
+
+    fun setPremiumThemeStyle(style: PremiumThemeStyle) {
+        viewModelScope.launch {
+            preferenceManager.setPremiumThemeStyle(style)
+        }
+    }
+
+    fun setPremiumAvatarFrame(frame: PremiumAvatarFrame) {
+        viewModelScope.launch {
+            preferenceManager.setPremiumAvatarFrame(frame)
+        }
+    }
+
+    fun setPremiumProfileDecoration(decoration: PremiumProfileDecoration) {
+        viewModelScope.launch {
+            preferenceManager.setPremiumProfileDecoration(decoration)
+        }
     }
 }

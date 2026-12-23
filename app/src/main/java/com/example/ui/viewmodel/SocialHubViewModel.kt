@@ -10,11 +10,15 @@ import com.example.data.model.Post
 import com.example.data.model.PostComment
 import com.example.data.model.UserPresence
 import com.example.data.model.UserProfile
+import com.example.data.model.matchesDatingPreference
+import com.example.data.model.matchesExactUsernameOrUserId
+import com.example.data.model.sanitizedForPublicSearch
 import com.example.data.repository.ConnectionRepository
 import com.example.data.repository.FeedRepository
 import com.example.data.repository.UserRepository
 import com.example.util.SparkSoundManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +26,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -31,6 +36,86 @@ import kotlinx.coroutines.launch
 
 class SocialHubViewModel(application: Application) : AndroidViewModel(application) {
 
+    sealed interface SuperLikePlan {
+        data class OpenChat(val partnerUid: String) : SuperLikePlan
+        data class AcceptIncoming(val request: FriendRequest) : SuperLikePlan
+        data class AlreadyPending(val targetName: String) : SuperLikePlan
+        data class SendSuperLikeRequest(val receiver: UserProfile) : SuperLikePlan
+    }
+
+    companion object {
+        fun resolveSuperLikePlan(
+            target: UserProfile,
+            isConnected: Boolean,
+            incomingRequest: FriendRequest?,
+            hasSentRequest: Boolean
+        ): SuperLikePlan = when {
+            isConnected -> SuperLikePlan.OpenChat(target.userId)
+            incomingRequest != null -> SuperLikePlan.AcceptIncoming(incomingRequest)
+            hasSentRequest -> SuperLikePlan.AlreadyPending(target.displayName)
+            else -> SuperLikePlan.SendSuperLikeRequest(target)
+        }
+
+        fun filterDiscoverProfiles(
+            users: List<UserProfile>,
+            blockedIds: Set<String>,
+            searchQuery: String,
+            selectedInterest: String?,
+            viewerPreference: String
+        ): List<UserProfile> {
+            val q = searchQuery.trim().lowercase()
+            return users.filter { user ->
+                if (user.userId in blockedIds) return@filter false
+                if (!matchesDatingPreference(viewerPreference, user.gender)) return@filter false
+                val matchesQuery = q.isBlank() ||
+                    user.displayName.lowercase().contains(q) ||
+                    user.displayHandle.lowercase().contains(q) ||
+                    user.displayLocation.lowercase().contains(q) ||
+                    user.effectiveBio.lowercase().contains(q) ||
+                    user.allInterests.any { it.lowercase().contains(q) }
+                val matchesInterest = selectedInterest == null ||
+                    user.allInterests.any { it.equals(selectedInterest, ignoreCase = true) }
+                matchesQuery && matchesInterest
+            }
+        }
+
+        fun mergeSearchResults(
+            cachedUsers: List<UserProfile>,
+            remoteExactMatches: List<UserProfile>,
+            currentUserId: String,
+            blockedIds: Set<String>,
+            searchQuery: String,
+            selectedInterest: String?,
+            viewerPreference: String
+        ): List<UserProfile> {
+            val trimmed = searchQuery.trim()
+            if (trimmed.isBlank()) return emptyList()
+
+            val exactCandidates = (remoteExactMatches + cachedUsers)
+                .filter { user ->
+                    user.userId.isNotBlank() &&
+                        user.userId != currentUserId &&
+                        user.userId !in blockedIds &&
+                        !user.isBanned &&
+                        !user.isSuspended &&
+                        matchesExactUsernameOrUserId(user, trimmed) &&
+                        (selectedInterest == null || user.allInterests.any { it.equals(selectedInterest, ignoreCase = true) })
+                }
+
+            val localMatches = filterDiscoverProfiles(
+                users = cachedUsers,
+                blockedIds = blockedIds,
+                searchQuery = trimmed,
+                selectedInterest = selectedInterest,
+                viewerPreference = viewerPreference
+            )
+
+            return (exactCandidates + localMatches)
+                .distinctBy { it.userId }
+                .map { it.sanitizedForPublicSearch() }
+        }
+    }
+
     private val userRepository = UserRepository(application)
     private val feedRepository = FeedRepository(application)
     private val connectionRepository = ConnectionRepository()
@@ -38,11 +123,14 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
     private var boundUid: String = ""
     private var feedJob: Job? = null
     private var discoverJob: Job? = null
+    private var searchJob: Job? = null
     private var incomingJob: Job? = null
     private var sentJob: Job? = null
     private var connectionsJob: Job? = null
     private var blockedJob: Job? = null
     private var commentsJob: Job? = null
+    private val inFlightFriendRequestTargets = mutableSetOf<String>()
+    private val inFlightRequestActions = mutableSetOf<String>()
 
     private val _rawPosts = MutableStateFlow<List<Post>>(emptyList())
     private val _likedPostIds = MutableStateFlow<Set<String>>(emptySet())
@@ -61,25 +149,36 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedInterestFilter = MutableStateFlow<String?>(null)
     val selectedInterestFilter: StateFlow<String?> = _selectedInterestFilter.asStateFlow()
 
+    private val _viewerPreference = MutableStateFlow("")
+    val viewerPreference: StateFlow<String> = _viewerPreference.asStateFlow()
+
+    private val _dismissedDiscoverIds = MutableStateFlow<Set<String>>(emptySet())
+    val dismissedDiscoverIds: StateFlow<Set<String>> = _dismissedDiscoverIds.asStateFlow()
+
     private val filteredDiscoverUsers: Flow<List<UserProfile>> = combine(
         _rawDiscoverUsers,
         _blockedIds,
+        _dismissedDiscoverIds,
         _searchQuery,
-        _selectedInterestFilter
-    ) { users, blocked, query, interest ->
-        val q = query.trim().lowercase()
-        users.filter { user ->
-            if (user.userId in blocked) return@filter false
-            val matchesQuery = q.isBlank() ||
-                user.displayName.lowercase().contains(q) ||
-                user.displayHandle.lowercase().contains(q) ||
-                user.displayLocation.lowercase().contains(q) ||
-                user.effectiveBio.lowercase().contains(q) ||
-                user.allInterests.any { it.lowercase().contains(q) }
-            val matchesInterest = interest == null ||
-                user.allInterests.any { it.equals(interest, ignoreCase = true) }
-            matchesQuery && matchesInterest
-        }
+        _selectedInterestFilter,
+        _viewerPreference
+    ) { args: Array<Any?> ->
+        @Suppress("UNCHECKED_CAST")
+        val users = args[0] as List<UserProfile>
+        @Suppress("UNCHECKED_CAST")
+        val blocked = args[1] as Set<String>
+        @Suppress("UNCHECKED_CAST")
+        val dismissed = args[2] as Set<String>
+        val query = args[3] as String
+        val interest = args[4] as String?
+        val preference = args[5] as String
+        filterDiscoverProfiles(
+            users = users,
+            blockedIds = blocked + dismissed,
+            searchQuery = query,
+            selectedInterest = interest,
+            viewerPreference = preference
+        )
     }
 
     private val _connectedFriendIds = MutableStateFlow<Set<String>>(emptySet())
@@ -102,8 +201,58 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
             if (ids.isEmpty()) flowOf(emptyMap()) else userRepository.observeUsersPresence(ids)
         }
 
+    private val _remoteSearchResults = MutableStateFlow<List<UserProfile>>(emptyList())
+    private val _isSearchingUsers = MutableStateFlow(false)
+    val isSearchingUsers: StateFlow<Boolean> = _isSearchingUsers.asStateFlow()
+
+    private val rawSearchResults: Flow<List<UserProfile>> = combine(
+        _rawDiscoverUsers,
+        _remoteSearchResults,
+        _blockedIds,
+        _searchQuery,
+        _selectedInterestFilter,
+        _viewerPreference
+    ) { args: Array<Any?> ->
+        @Suppress("UNCHECKED_CAST")
+        val users = args[0] as List<UserProfile>
+        @Suppress("UNCHECKED_CAST")
+        val remoteExact = args[1] as List<UserProfile>
+        @Suppress("UNCHECKED_CAST")
+        val blocked = args[2] as Set<String>
+        val query = args[3] as String
+        val interest = args[4] as String?
+        val preference = args[5] as String
+        mergeSearchResults(
+            cachedUsers = users,
+            remoteExactMatches = remoteExact,
+            currentUserId = boundUid,
+            blockedIds = blocked,
+            searchQuery = query,
+            selectedInterest = interest,
+            viewerPreference = preference
+        )
+    }
+
     val discoverUsers: StateFlow<List<UserProfile>> = combine(
         filteredDiscoverUsers,
+        discoverPresenceMap,
+        _connectedFriendIds
+    ) { users, presenceMap, connectedIds ->
+        users.map { user ->
+            val live = if (user.userId in connectedIds) presenceMap[user.userId] else null
+            if (live != null) {
+                user.copy(
+                    isOnline = live.isOnline,
+                    lastSeen = live.lastSeen.takeIf { it > 0L } ?: 0L
+                )
+            } else {
+                user.copy(isOnline = false, lastSeen = 0L)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val searchResults: StateFlow<List<UserProfile>> = combine(
+        rawSearchResults,
         discoverPresenceMap,
         _connectedFriendIds
     ) { users, presenceMap, connectedIds ->
@@ -189,6 +338,31 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
+        searchJob?.cancel()
+        @OptIn(FlowPreview::class)
+        searchJob = viewModelScope.launch {
+            _searchQuery
+                .map { it.trim() }
+                .distinctUntilChanged()
+                .debounce(220)
+                .collect { query ->
+                    if (query.isBlank()) {
+                        _remoteSearchResults.value = emptyList()
+                        _isSearchingUsers.value = false
+                    } else {
+                        _isSearchingUsers.value = true
+                        try {
+                            _remoteSearchResults.value = userRepository.searchUsersByExactUsernameOrId(
+                                rawQuery = query,
+                                currentUserId = uid
+                            )
+                        } finally {
+                            _isSearchingUsers.value = false
+                        }
+                    }
+                }
+        }
+
         incomingJob?.cancel()
         incomingJob = viewModelScope.launch {
             connectionRepository.observeIncomingRequests(uid).collect { reqs ->
@@ -221,7 +395,7 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
                 val partners = filteredConns.map { conn ->
                     val partnerId = conn.partnerIdFor(uid)
                     userRepository.getUserProfile(partnerId)
-                        ?: UserProfile(userId = partnerId, name = "Matang Connect Friend")
+                        ?: UserProfile(userId = partnerId, name = "SparkMeet Friend")
                 }
                 _rawFriendProfiles.value = partners
             }
@@ -244,14 +418,19 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
         boundUid = ""
         feedJob?.cancel()
         discoverJob?.cancel()
+        searchJob?.cancel()
         incomingJob?.cancel()
         sentJob?.cancel()
         connectionsJob?.cancel()
         blockedJob?.cancel()
         commentsJob?.cancel()
+        inFlightFriendRequestTargets.clear()
+        inFlightRequestActions.clear()
         _rawPosts.value = emptyList()
         _likedPostIds.value = emptySet()
         _rawDiscoverUsers.value = emptyList()
+        _remoteSearchResults.value = emptyList()
+        _isSearchingUsers.value = false
         _incomingRequests.value = emptyList()
         _sentRequests.value = emptyList()
         _connections.value = emptyList()
@@ -259,6 +438,12 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
         _rawFriendProfiles.value = emptyList()
         _blockedIds.value = emptySet()
         _blockedProfiles.value = emptyList()
+        _viewerPreference.value = ""
+        _dismissedDiscoverIds.value = emptySet()
+    }
+
+    fun updateViewerPreference(interestedIn: String) {
+        _viewerPreference.value = interestedIn.trim()
     }
 
     fun updateSearchQuery(query: String) {
@@ -267,6 +452,16 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectInterestFilter(interest: String?) {
         _selectedInterestFilter.value = if (_selectedInterestFilter.value == interest) null else interest
+    }
+
+    fun passUser(targetUid: String) {
+        if (targetUid.isNotBlank()) {
+            _dismissedDiscoverIds.value = _dismissedDiscoverIds.value + targetUid
+        }
+    }
+
+    fun resetPassedProfiles() {
+        _dismissedDiscoverIds.value = emptySet()
     }
 
     fun createPost(
@@ -335,29 +530,66 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendFriendRequest(sender: UserProfile, receiver: UserProfile, note: String = "", onResult: (Boolean, String?) -> Unit) {
+        val targetUid = receiver.userId
+        if (sender.userId.isBlank() || targetUid.isBlank() || sender.userId == targetUid) {
+            onResult(false, "Invalid member")
+            return
+        }
+        if (isConnectedWith(targetUid)) {
+            onResult(false, "You are already connected with ${receiver.displayName}.")
+            return
+        }
+        if (hasSentRequestTo(targetUid)) {
+            onResult(false, "Connection request is already pending.")
+            return
+        }
+        if (targetUid in inFlightFriendRequestTargets) {
+            return
+        }
+        inFlightFriendRequestTargets.add(targetUid)
         viewModelScope.launch {
-            val res = connectionRepository.sendFriendRequest(sender, receiver, note)
-            res.fold(
-                onSuccess = { onResult(true, null) },
-                onFailure = { err -> onResult(false, err.message ?: "Failed to send friend request") }
-            )
+            try {
+                val res = connectionRepository.sendFriendRequest(sender, receiver, note)
+                res.fold(
+                    onSuccess = { onResult(true, null) },
+                    onFailure = { err -> onResult(false, err.message ?: "Failed to send friend request") }
+                )
+            } finally {
+                inFlightFriendRequestTargets.remove(targetUid)
+            }
         }
     }
 
     fun acceptFriendRequest(request: FriendRequest, currentUser: UserProfile, onResult: (Boolean) -> Unit = {}) {
+        if (request.requestId.isBlank() || request.requestId in inFlightRequestActions) {
+            return
+        }
+        inFlightRequestActions.add(request.requestId)
         viewModelScope.launch {
-            val res = connectionRepository.acceptFriendRequest(request, currentUser)
-            if (res.isSuccess) {
-                SparkSoundManager.playMatchSound(getApplication())
+            try {
+                val res = connectionRepository.acceptFriendRequest(request, currentUser)
+                if (res.isSuccess) {
+                    SparkSoundManager.playMatchSound(getApplication())
+                }
+                onResult(res.isSuccess)
+            } finally {
+                inFlightRequestActions.remove(request.requestId)
             }
-            onResult(res.isSuccess)
         }
     }
 
     fun declineOrCancelRequest(requestId: String, onResult: (Boolean) -> Unit = {}) {
+        if (requestId.isBlank() || requestId in inFlightRequestActions) {
+            return
+        }
+        inFlightRequestActions.add(requestId)
         viewModelScope.launch {
-            val res = connectionRepository.declineOrCancelRequest(requestId)
-            onResult(res.isSuccess)
+            try {
+                val res = connectionRepository.declineOrCancelRequest(requestId)
+                onResult(res.isSuccess)
+            } finally {
+                inFlightRequestActions.remove(requestId)
+            }
         }
     }
 
@@ -394,4 +626,11 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun incomingRequestFrom(targetUid: String): FriendRequest? =
         _incomingRequests.value.firstOrNull { it.senderId == targetUid }
+
+    suspend fun hasMutualConnection(myUid: String, targetUid: String): Boolean {
+        if (myUid.isBlank() || targetUid.isBlank() || myUid == targetUid) return false
+        if (targetUid in _blockedIds.value) return false
+        if (isConnectedWith(targetUid)) return true
+        return connectionRepository.hasMutualConnection(myUid, targetUid)
+    }
 }

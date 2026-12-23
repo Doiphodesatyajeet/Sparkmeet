@@ -8,6 +8,7 @@ import com.example.data.model.AppNotification
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConversationSummary
 import com.example.data.model.MessageType
+import com.example.data.model.SendMessageSecureResult
 import com.example.data.model.UserProfile
 import com.example.data.model.canonicalPairId
 import com.example.data.model.readEpochMillis
@@ -27,14 +28,14 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
-import java.util.UUID
 
 class ChatRepository(
     private val context: Context,
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(),
     private val rtdb: FirebaseDatabase = FirebaseDatabase.getInstance(),
     private val database: SparkDatabase = SparkDatabase.getDatabase(context),
-    private val userRepository: UserRepository = UserRepository(context, firestore, rtdb, database)
+    private val userRepository: UserRepository = UserRepository(context, firestore, rtdb, database),
+    private val monetizationRepository: MonetizationRepository = MonetizationRepository()
 ) {
     companion object {
         private const val TAG = "ChatRepository"
@@ -89,7 +90,7 @@ class ChatRepository(
             .filter { it.partnerId !in blockedIds }
             .mapNotNull { raw ->
                 val partner = userRepository.getUserProfile(raw.partnerId)
-                    ?: UserProfile(userId = raw.partnerId, name = "Matang Connect Member")
+                    ?: UserProfile(userId = raw.partnerId, name = "SparkMeet Member")
                 ConversationSummary(
                     conversationId = raw.conversationId,
                     partnerUser = partner,
@@ -116,6 +117,18 @@ class ChatRepository(
                 trySend(messages)
             }
         awaitClose { reg.remove() }
+    }
+
+    suspend fun hasMutualConnection(myUid: String, partnerUid: String): Boolean {
+        if (myUid.isBlank() || partnerUid.isBlank() || myUid == partnerUid) return false
+        val pairId = canonicalPairId(myUid, partnerUid)
+        val hasConn = runCatching {
+            firestore.collection("connections").document(pairId).get().await().exists()
+        }.getOrDefault(false)
+        if (hasConn) return true
+        return runCatching {
+            firestore.collection("matches").document(pairId).get().await().exists()
+        }.getOrDefault(false)
     }
 
     suspend fun ensureConversationExists(myUid: String, partnerUid: String): String {
@@ -148,7 +161,8 @@ class ChatRepository(
     suspend fun sendTextMessage(
         sender: UserProfile,
         receiverId: String,
-        text: String
+        text: String,
+        onQuotaResult: (SendMessageSecureResult) -> Unit = {}
     ): Result<Unit> {
         val clean = text.trim()
         if (clean.isBlank()) return Result.failure(IllegalArgumentException("Empty message"))
@@ -157,7 +171,8 @@ class ChatRepository(
             receiverId = receiverId,
             text = clean,
             mediaUrl = null,
-            type = MessageType.TEXT
+            type = MessageType.TEXT,
+            onQuotaResult = onQuotaResult
         )
     }
 
@@ -165,9 +180,13 @@ class ChatRepository(
         sender: UserProfile,
         receiverId: String,
         imageUri: Uri,
-        caption: String = ""
+        caption: String = "",
+        onQuotaResult: (SendMessageSecureResult) -> Unit = {}
     ): Result<Unit> {
         val convId = canonicalPairId(sender.userId, receiverId)
+        if (!hasMutualConnection(sender.userId, receiverId)) {
+            return Result.failure(IllegalStateException("Connect with this member first before sending a photo."))
+        }
         val uploadedUrl = MediaUploadHelper.uploadChatImage(
             context = context,
             imageUri = imageUri,
@@ -180,7 +199,8 @@ class ChatRepository(
             receiverId = receiverId,
             text = caption.trim().ifBlank { "Sent a photo" },
             mediaUrl = uploadedUrl,
-            type = MessageType.IMAGE
+            type = MessageType.IMAGE,
+            onQuotaResult = onQuotaResult
         )
     }
 
@@ -189,77 +209,28 @@ class ChatRepository(
         receiverId: String,
         text: String,
         mediaUrl: String?,
-        type: MessageType
+        type: MessageType,
+        onQuotaResult: (SendMessageSecureResult) -> Unit
     ): Result<Unit> {
         return try {
-            val convId = ensureConversationExists(sender.userId, receiverId)
-            val msgId = "msg_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
-            val now = System.currentTimeMillis()
-            val participants = listOf(sender.userId, receiverId).sorted()
-
-            val msgPayload = mutableMapOf<String, Any>(
-                "messageId" to msgId,
-                "id" to msgId,
-                "conversationId" to convId,
-                "senderId" to sender.userId,
-                "receiverId" to receiverId,
-                "messageText" to text,
-                "text" to text,
-                "type" to type.name,
-                "timestamp" to now,
-                "createdAt" to now,
-                "isDelivered" to true,
-                "isRead" to false,
-                "isUnsent" to false,
-                "deletedForUsers" to emptyList<String>()
-            )
-            if (!mediaUrl.isNullOrBlank()) {
-                msgPayload["mediaUrl"] = mediaUrl
+            if (!hasMutualConnection(sender.userId, receiverId)) {
+                return Result.failure(IllegalStateException("Connect with this member first before sending a private message."))
             }
-
-            val convRef = firestore.collection("conversations").document(convId)
-            val msgRef = convRef.collection("messages").document(msgId)
-
-            val batch = firestore.batch()
-            batch.set(msgRef, msgPayload)
-            batch.set(
-                convRef,
-                mapOf(
-                    "conversationId" to convId,
-                    "participantIds" to participants,
-                    "participants" to participants,
-                    "lastMessage" to if (type == MessageType.IMAGE) "Photo" else text,
-                    "lastMessageTime" to now,
-                    "lastSenderId" to sender.userId,
-                    "updatedAt" to now,
-                    "unreadCounts.$receiverId" to FieldValue.increment(1)
-                ),
-                SetOptions.merge()
+            val result = monetizationRepository.sendChatMessageSecure(
+                targetUserId = receiverId,
+                text = text,
+                type = type.name,
+                mediaUrl = mediaUrl
             )
-            batch.commit().await()
-
-            val notifId = "notif_${now}_${UUID.randomUUID().toString().take(6)}"
-            firestore.collection("notifications")
-                .document(receiverId)
-                .collection("items")
-                .document(notifId)
-                .set(
-                    mapOf(
-                        "notificationId" to notifId,
-                        "userId" to receiverId,
-                        "actorId" to sender.userId,
-                        "actorName" to sender.displayName,
-                        "actorPhotoUrl" to sender.primaryPhotoUrl,
-                        "type" to AppNotification.TYPE_MESSAGE,
-                        "title" to "Message from ${sender.displayName}",
-                        "body" to if (type == MessageType.IMAGE) "Sent you a photo" else text.take(80),
-                        "targetId" to sender.userId,
-                        "isRead" to false,
-                        "createdAt" to now
-                    )
-                )
-
-            Result.success(Unit)
+            result.fold(
+                onSuccess = { sendResult ->
+                    onQuotaResult(sendResult)
+                    Result.success(Unit)
+                },
+                onFailure = { err ->
+                    Result.failure(err)
+                }
+            )
         } catch (e: Exception) {
             Log.e(TAG, "sendMessageInternal failed", e)
             Result.failure(e)

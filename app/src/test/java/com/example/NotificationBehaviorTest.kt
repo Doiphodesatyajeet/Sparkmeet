@@ -30,81 +30,116 @@ class NotificationBehaviorTest {
     }
 
     @Test
-    fun permissionPrompt_requestsOnceImmediatelyAfterLoginOnAndroid13PlusOnly() {
+    fun permissionPrompt_doesNotShowAfterLogin_andPromptsContextuallyWithoutRepeats() {
+        // Below Android 13 never prompts
         assertFalse(
-            NotificationPermissionCoordinator.shouldRequestNotificationPermissionAfterLogin(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
                 sdkInt = Build.VERSION_CODES.S_V2,
                 isAuthenticated = true,
                 isAuthCheckCompleted = true,
-                isOnAuthenticatedRoute = true,
+                isProfileCompleted = true,
+                currentRoute = "messages",
                 isPermissionGranted = false,
-                hasAlreadyPrompted = false
+                hasAlreadyPrompted = false,
+                hasContextualEngagement = true
             )
         )
 
+        // Never prompts on Discover right after onboarding/login with zero match/chat engagement
         assertFalse(
-            NotificationPermissionCoordinator.shouldRequestNotificationPermissionAfterLogin(
-                sdkInt = Build.VERSION_CODES.TIRAMISU,
-                isAuthenticated = false,
-                isAuthCheckCompleted = true,
-                isOnAuthenticatedRoute = true,
-                isPermissionGranted = false,
-                hasAlreadyPrompted = false
-            )
-        )
-
-        assertFalse(
-            NotificationPermissionCoordinator.shouldRequestNotificationPermissionAfterLogin(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
                 sdkInt = Build.VERSION_CODES.TIRAMISU,
                 isAuthenticated = true,
                 isAuthCheckCompleted = true,
-                isOnAuthenticatedRoute = false,
+                isProfileCompleted = true,
+                currentRoute = "discover",
                 isPermissionGranted = false,
-                hasAlreadyPrompted = false
+                hasAlreadyPrompted = false,
+                hasContextualEngagement = false
             )
         )
 
+        // Never prompts during onboarding profile setup
         assertFalse(
-            NotificationPermissionCoordinator.shouldRequestNotificationPermissionAfterLogin(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
                 sdkInt = Build.VERSION_CODES.TIRAMISU,
                 isAuthenticated = true,
                 isAuthCheckCompleted = true,
-                isOnAuthenticatedRoute = true,
+                isProfileCompleted = false,
+                currentRoute = "profile_setup",
                 isPermissionGranted = false,
-                hasAlreadyPrompted = null
+                hasAlreadyPrompted = false,
+                hasContextualEngagement = true
             )
         )
 
+        // Wait while DataStore flag is still loading (null)
         assertFalse(
-            NotificationPermissionCoordinator.shouldRequestNotificationPermissionAfterLogin(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
                 sdkInt = Build.VERSION_CODES.TIRAMISU,
                 isAuthenticated = true,
                 isAuthCheckCompleted = true,
-                isOnAuthenticatedRoute = true,
+                isProfileCompleted = true,
+                currentRoute = "messages",
+                isPermissionGranted = false,
+                hasAlreadyPrompted = null,
+                hasContextualEngagement = false
+            )
+        )
+
+        // Already granted -> never prompt
+        assertFalse(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                isAuthenticated = true,
+                isAuthCheckCompleted = true,
+                isProfileCompleted = true,
+                currentRoute = "messages",
                 isPermissionGranted = true,
-                hasAlreadyPrompted = false
+                hasAlreadyPrompted = false,
+                hasContextualEngagement = true
             )
         )
 
+        // User already declined/dismissed -> never re-prompt repeatedly
         assertFalse(
-            NotificationPermissionCoordinator.shouldRequestNotificationPermissionAfterLogin(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
                 sdkInt = Build.VERSION_CODES.TIRAMISU,
                 isAuthenticated = true,
                 isAuthCheckCompleted = true,
-                isOnAuthenticatedRoute = true,
+                isProfileCompleted = true,
+                currentRoute = "messages",
                 isPermissionGranted = false,
-                hasAlreadyPrompted = true
+                hasAlreadyPrompted = true,
+                hasContextualEngagement = true
             )
         )
 
+        // Prompts when user opens Messages or Connections for the first time
         assertTrue(
-            NotificationPermissionCoordinator.shouldRequestNotificationPermissionAfterLogin(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
                 sdkInt = Build.VERSION_CODES.TIRAMISU,
                 isAuthenticated = true,
                 isAuthCheckCompleted = true,
-                isOnAuthenticatedRoute = true,
+                isProfileCompleted = true,
+                currentRoute = "messages",
                 isPermissionGranted = false,
-                hasAlreadyPrompted = false
+                hasAlreadyPrompted = false,
+                hasContextualEngagement = false
+            )
+        )
+
+        // Prompts when user has meaningful match/request engagement
+        assertTrue(
+            NotificationPermissionCoordinator.shouldShowNotificationRationale(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                isAuthenticated = true,
+                isAuthCheckCompleted = true,
+                isProfileCompleted = true,
+                currentRoute = "discover",
+                isPermissionGranted = false,
+                hasAlreadyPrompted = false,
+                hasContextualEngagement = true
             )
         )
     }

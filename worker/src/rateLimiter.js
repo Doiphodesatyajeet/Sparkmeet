@@ -54,14 +54,39 @@ export function _setCustomRateLimiterForTesting(limiter) {
   customRateLimiterForTesting = limiter;
 }
 
+function createRateLimitError(message, statusCode, code) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
+}
+
 export async function enforceDistributedRateLimit(env, endpointKey, userId, limit = 30, windowMs = 60000) {
   if (customRateLimiterForTesting) {
-    return await customRateLimiterForTesting({ endpointKey, userId, limit, windowMs });
+    try {
+      return await customRateLimiterForTesting({ endpointKey, userId, limit, windowMs });
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("Rate limit exceeded")) {
+        throw createRateLimitError(err.message, 429, "RATE_LIMIT_EXCEEDED");
+      }
+      if (typeof err?.statusCode === "number") {
+        throw err;
+      }
+      throw createRateLimitError(
+        `Rate limiter failure: ${err?.message || "service unavailable"}`,
+        503,
+        "RATE_LIMITER_UNAVAILABLE"
+      );
+    }
   }
 
   if (!env || !env.RATE_LIMITER) {
-    // Fail closed if distributed limiter binding is unavailable
-    throw new Error("Distributed rate limiter service unavailable (binding missing).");
+    // Fail closed with HTTP 503 if distributed limiter binding is unavailable
+    throw createRateLimitError(
+      "Distributed rate limiter service unavailable (binding missing).",
+      503,
+      "RATE_LIMITER_UNAVAILABLE"
+    );
   }
 
   try {
@@ -75,17 +100,34 @@ export async function enforceDistributedRateLimit(env, endpointKey, userId, limi
 
     if (res.status === 429) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || "Rate limit exceeded. Please try again later.");
+      throw createRateLimitError(
+        errData.error || "Rate limit exceeded. Please try again later.",
+        429,
+        "RATE_LIMIT_EXCEEDED"
+      );
     }
     if (!res.ok) {
-      throw new Error("Distributed rate limiter service unavailable.");
+      throw createRateLimitError(
+        "Distributed rate limiter service unavailable.",
+        503,
+        "RATE_LIMITER_UNAVAILABLE"
+      );
     }
     return await res.json();
   } catch (err) {
-    if (err instanceof Error && err.message.includes("Rate limit exceeded")) {
+    if (err?.statusCode === 429 || (err instanceof Error && err.message.includes("Rate limit exceeded"))) {
+      if (!err.statusCode) err.statusCode = 429;
+      if (!err.code) err.code = "RATE_LIMIT_EXCEEDED";
       throw err;
     }
-    // Fail closed on any network, stub, or storage failure
-    throw new Error(`Rate limiter failure: ${err.message || "service unavailable"}`);
+    if (err?.statusCode === 503) {
+      throw err;
+    }
+    // Fail closed with HTTP 503 on any network, stub, or storage failure
+    throw createRateLimitError(
+      `Rate limiter failure: ${err?.message || "service unavailable"}`,
+      503,
+      "RATE_LIMITER_UNAVAILABLE"
+    );
   }
 }

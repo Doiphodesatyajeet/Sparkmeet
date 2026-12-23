@@ -12,9 +12,11 @@ import com.example.ads.AdSlotType
 import com.example.ui.components.SparkMeetLogoBadge
 import com.example.ui.components.SparkMeetTransparentLogo
 import com.example.ui.components.SparkMeetWordmark
+import com.example.ui.navigation.SparkRoutes
 import com.example.ui.screens.SplashScreen
 import com.example.ui.theme.SparkMeetTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
@@ -34,8 +36,8 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         val tagline = context.getString(R.string.tagline_social)
-        assertEquals("Matang Connect", appName)
-        assertEquals("आपला समाज, आपली ओळख", tagline)
+        assertEquals("SparkMeet", appName)
+        assertEquals("Discover, Connect & Match", tagline)
         assertEquals("com.aistudio.sparkmeet.app", context.packageName)
     }
 
@@ -44,6 +46,8 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertNotNull(context.getDrawable(R.drawable.img_matang_connect_mark_white))
         assertNotNull(context.getDrawable(R.drawable.ic_matang_connect_notification))
+        assertNotNull(context.getDrawable(R.drawable.ic_sparkmeet_emblem))
+        assertNotNull(context.getDrawable(R.drawable.ic_sparkmeet_notification))
         assertNotNull(context.getDrawable(R.drawable.ic_launcher_foreground))
         assertNotNull(context.getDrawable(R.drawable.ic_launcher_background))
         assertNotNull(context.getDrawable(R.drawable.img_social_onboarding_hero))
@@ -57,7 +61,7 @@ class ExampleRobolectricTest {
         }
         composeTestRule.onNodeWithTag("sparkmeet_wordmark").assertIsDisplayed()
         composeTestRule.onNodeWithTag("sparkmeet_logo_badge").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Matang Connect").assertIsDisplayed()
+        composeTestRule.onNodeWithText("SparkMeet").assertIsDisplayed()
     }
 
     @Test
@@ -71,15 +75,15 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun splashScreen_displaysMatangConnectLogoNameAndTagline() {
+    fun splashScreen_displaysSparkMeetConnectLogoNameAndTagline() {
         composeTestRule.setContent {
             SparkMeetTheme(darkTheme = false) {
                 SplashScreen(isAuthCheckCompleted = false, onContinue = {})
             }
         }
-        composeTestRule.onNodeWithContentDescription("Matang Connect Logo").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Matang Connect").assertIsDisplayed()
-        composeTestRule.onNodeWithText("आपला समाज, आपली ओळख").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("SparkMeet Logo").assertIsDisplayed()
+        composeTestRule.onNodeWithText("SparkMeet").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Discover, Connect & Match").assertIsDisplayed()
     }
 
     @Test
@@ -99,5 +103,20 @@ class ExampleRobolectricTest {
         assertEquals(AdMobManager.APP_OPEN_AD_UNIT_ID, AdSlotType.APP_OPEN.adUnitId)
         assertEquals(AdMobManager.REWARDED_AD_UNIT_ID, AdSlotType.REWARDED.adUnitId)
         assertEquals(AdMobManager.REWARDED_INTERSTITIAL_AD_UNIT_ID, AdSlotType.REWARDED_INTERSTITIAL.adUnitId)
+    }
+
+    @Test
+    fun bottomNavigation_isDatingFocusedWithoutHomePosts() {
+        assertEquals(
+            listOf(
+                SparkRoutes.DISCOVER,
+                SparkRoutes.CONNECTIONS,
+                SparkRoutes.MESSAGES,
+                SparkRoutes.PROFILE
+            ),
+            SparkRoutes.bottomTabRoutes.toList()
+        )
+        assertFalse("home" in SparkRoutes.bottomTabRoutes)
+        assertFalse("create_post" in SparkRoutes.bottomTabRoutes)
     }
 }

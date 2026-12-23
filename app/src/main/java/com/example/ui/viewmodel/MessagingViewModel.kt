@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConversationSummary
+import com.example.data.model.QuotaExhaustedException
+import com.example.data.model.SendMessageSecureResult
 import com.example.data.model.UserPresence
 import com.example.data.model.UserProfile
 import com.example.data.model.canonicalPairId
@@ -32,6 +34,46 @@ import kotlinx.coroutines.launch
 
 class MessagingViewModel(application: Application) : AndroidViewModel(application) {
 
+    companion object {
+        fun filterConnectedConversations(
+            summaries: List<ConversationSummary>,
+            connectedIds: Set<String>,
+            presenceMap: Map<String, UserPresence> = emptyMap()
+        ): List<ConversationSummary> {
+            return summaries
+                .filter { it.partnerUser.userId in connectedIds }
+                .map { summary ->
+                    val partnerId = summary.partnerUser.userId
+                    val live = presenceMap[partnerId]
+                    val online = live?.isOnline == true
+                    if (online != summary.partnerUser.isOnline) {
+                        summary.copy(partnerUser = summary.partnerUser.copy(isOnline = online))
+                    } else {
+                        summary
+                    }
+                }
+        }
+
+        fun computeConnectedUnreadTotal(
+            summaries: List<ConversationSummary>,
+            connectedIds: Set<String>
+        ): Int = summaries
+            .filter { it.partnerUser.userId in connectedIds }
+            .sumOf { it.unreadCount }
+
+        fun canOpenChatSession(
+            myUid: String,
+            partnerUid: String,
+            connectedIds: Set<String>,
+            blockedIds: Set<String>,
+            remoteMutualConnection: Boolean
+        ): Boolean {
+            if (myUid.isBlank() || partnerUid.isBlank() || myUid == partnerUid) return false
+            if (partnerUid in blockedIds) return false
+            return partnerUid in connectedIds || remoteMutualConnection
+        }
+    }
+
     private val chatRepository = ChatRepository(application)
     private val userRepository = UserRepository(application)
     private val connectionRepository = ConnectionRepository()
@@ -44,12 +86,15 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
     private var observedConnectionsUid: String = ""
     private var connectionsJob: Job? = null
     private var conversationsJob: Job? = null
+    private var openChatGateJob: Job? = null
     private var activeMessagesJob: Job? = null
     private var typingJob: Job? = null
     private var partnerPresenceJob: Job? = null
 
     private val _rawConversations = MutableStateFlow<List<ConversationSummary>>(emptyList())
     private val _connectedFriendIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _blockedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _hasConnectionsSnapshot = MutableStateFlow(false)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val conversationPartnersPresence: Flow<Map<String, UserPresence>> = combine(
@@ -73,20 +118,15 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         conversationPartnersPresence,
         _connectedFriendIds
     ) { summaries, presenceMap, connectedIds ->
-        summaries.map { summary ->
-            val partnerId = summary.partnerUser.userId
-            val live = if (partnerId in connectedIds) presenceMap[partnerId] else null
-            val online = live?.isOnline == true
-            if (online != summary.partnerUser.isOnline) {
-                summary.copy(partnerUser = summary.partnerUser.copy(isOnline = online))
-            } else {
-                summary
-            }
-        }
+        filterConnectedConversations(summaries, connectedIds, presenceMap)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _unreadTotal = MutableStateFlow(0)
-    val unreadTotal: StateFlow<Int> = _unreadTotal.asStateFlow()
+    val unreadTotal: StateFlow<Int> = combine(
+        _rawConversations,
+        _connectedFriendIds
+    ) { summaries, connectedIds ->
+        computeConnectedUnreadTotal(summaries, connectedIds)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     private val _activePartner = MutableStateFlow<UserProfile?>(null)
     val activePartner: StateFlow<UserProfile?> = _activePartner.asStateFlow()
@@ -106,6 +146,13 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isSendingMedia = MutableStateFlow(false)
     val isSendingMedia: StateFlow<Boolean> = _isSendingMedia.asStateFlow()
 
+    private val _chatAccessDenied = MutableStateFlow(false)
+    val chatAccessDenied: StateFlow<Boolean> = _chatAccessDenied.asStateFlow()
+
+    fun clearChatAccessDenied() {
+        _chatAccessDenied.value = false
+    }
+
     fun bindUser(uid: String) {
         if (uid.isBlank() || uid == boundUid) {
             if (uid.isBlank()) {
@@ -122,7 +169,9 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 _rawConversations.value = emptyList()
                 _connectedFriendIds.value = emptySet()
-                _unreadTotal.value = 0
+                _blockedIds.value = emptySet()
+                _hasConnectionsSnapshot.value = false
+                _chatAccessDenied.value = false
             }
             return
         }
@@ -136,9 +185,9 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
             ) { rawList, blockedIds ->
                 rawList to blockedIds
             }.collect { (rawList, blockedIds) ->
+                _blockedIds.value = blockedIds
                 val summaries = chatRepository.buildSummaries(rawList, blockedIds)
                 _rawConversations.value = summaries
-                _unreadTotal.value = summaries.sumOf { it.unreadCount }
             }
         }
     }
@@ -146,18 +195,22 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
     private fun ensureConnectionsObserved(uid: String) {
         if (uid.isBlank() || observedConnectionsUid == uid) return
         observedConnectionsUid = uid
+        _hasConnectionsSnapshot.value = false
         connectionsJob?.cancel()
         connectionsJob = viewModelScope.launch {
             combine(
                 connectionRepository.observeConnections(uid),
                 connectionRepository.observeBlockedUserIds(uid)
             ) { conns, blockedIds ->
-                conns.asSequence()
+                val friendIds = conns.asSequence()
                     .map { it.partnerIdFor(uid) }
                     .filter { it.isNotBlank() && it != uid && it !in blockedIds }
                     .toSet()
-            }.collect { friendIds ->
+                friendIds to blockedIds
+            }.collect { (friendIds, blockedIds) ->
+                _blockedIds.value = blockedIds
                 _connectedFriendIds.value = friendIds
+                _hasConnectionsSnapshot.value = true
             }
         }
     }
@@ -168,66 +221,113 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         ensureConnectionsObserved(myUid)
         val convId = canonicalPairId(myUid, partnerUid)
 
-        typingController.onConversationOpened(convId, myUid)
+        openChatGateJob?.cancel()
+        activeMessagesJob?.cancel()
+        typingJob?.cancel()
+        partnerPresenceJob?.cancel()
+
+        _chatAccessDenied.value = false
         _activeConversationId.value = convId
+        _activePartner.value = null
+        _activeMessages.value = emptyList()
         _isPartnerTyping.value = false
         _activePartnerPresence.value = UserPresence()
-        SparkActiveSessionManager.activeChatUserId = partnerUid
+        SparkActiveSessionManager.activeChatUserId = null
 
-        viewModelScope.launch {
+        openChatGateJob = viewModelScope.launch {
+            val remoteMutual = if (partnerUid in _connectedFriendIds.value) {
+                true
+            } else {
+                chatRepository.hasMutualConnection(myUid, partnerUid)
+            }
+            val authorized = canOpenChatSession(
+                myUid = myUid,
+                partnerUid = partnerUid,
+                connectedIds = _connectedFriendIds.value,
+                blockedIds = _blockedIds.value,
+                remoteMutualConnection = remoteMutual
+            )
+            if (!authorized || _activeConversationId.value != convId) {
+                if (_activeConversationId.value == convId) {
+                    _chatAccessDenied.value = true
+                    _activeConversationId.value = ""
+                    _activeMessages.value = emptyList()
+                    SparkActiveSessionManager.activeChatUserId = null
+                }
+                return@launch
+            }
+
+            typingController.onConversationOpened(convId, myUid)
+            SparkActiveSessionManager.activeChatUserId = partnerUid
+
             val loadedPartner = userRepository.getUserProfile(partnerUid)
-                ?: UserProfile(userId = partnerUid, name = "Matang Connect Friend")
+                ?: UserProfile(userId = partnerUid, name = "SparkMeet Friend")
             if (_activeConversationId.value == convId) {
                 _activePartner.value = loadedPartner
             }
+
             chatRepository.ensureConversationExists(myUid, partnerUid)
             chatRepository.markConversationRead(convId, myUid)
-        }
 
-        partnerPresenceJob?.cancel()
-        partnerPresenceJob = viewModelScope.launch {
-            _connectedFriendIds
-                .map { partnerUid in it }
-                .distinctUntilChanged()
-                .flatMapLatest { isFriend ->
-                    if (isFriend) userRepository.observeUserPresence(partnerUid)
-                    else flowOf(UserPresence())
-                }
-                .collect { presence ->
-                    if (_activeConversationId.value == convId &&
-                        SparkActiveSessionManager.activeChatUserId == partnerUid
-                    ) {
-                        _activePartnerPresence.value = presence
-                    }
-                }
-        }
+            val connectionActiveFlow = combine(_connectedFriendIds, _hasConnectionsSnapshot) { ids, loaded ->
+                !loaded || partnerUid in ids
+            }.distinctUntilChanged()
 
-        activeMessagesJob?.cancel()
-        activeMessagesJob = viewModelScope.launch {
-            chatRepository.observeMessages(convId).collect { list ->
-                if (_activeConversationId.value == convId) {
-                    _activeMessages.value = list.filter { myUid !in it.deletedForUsers }
-                    if (list.any { it.receiverId == myUid && !it.isRead }) {
-                        chatRepository.markConversationRead(convId, myUid)
+            partnerPresenceJob = viewModelScope.launch {
+                _connectedFriendIds
+                    .map { partnerUid in it }
+                    .distinctUntilChanged()
+                    .flatMapLatest { isFriend ->
+                        if (isFriend) userRepository.observeUserPresence(partnerUid)
+                        else flowOf(UserPresence())
                     }
-                }
+                    .collect { presence ->
+                        if (_activeConversationId.value == convId &&
+                            SparkActiveSessionManager.activeChatUserId == partnerUid
+                        ) {
+                            _activePartnerPresence.value = presence
+                        }
+                    }
             }
-        }
 
-        typingJob?.cancel()
-        typingJob = viewModelScope.launch {
-            _connectedFriendIds
-                .map { partnerUid in it }
-                .distinctUntilChanged()
-                .flatMapLatest { isFriend ->
-                    if (isFriend) chatRepository.observePartnerTyping(convId, partnerUid)
-                    else flowOf(false)
-                }
-                .collect { typing ->
-                    if (_activeConversationId.value == convId) {
-                        _isPartnerTyping.value = typing
+            activeMessagesJob = viewModelScope.launch {
+                connectionActiveFlow
+                    .flatMapLatest { stillConnected ->
+                        if (stillConnected) {
+                            chatRepository.observeMessages(convId)
+                        } else {
+                            flowOf<List<ChatMessage>?>(null)
+                        }
                     }
-                }
+                    .collect { list ->
+                        if (_activeConversationId.value != convId) return@collect
+                        if (list == null) {
+                            _activeMessages.value = emptyList()
+                            _chatAccessDenied.value = true
+                            SparkActiveSessionManager.activeChatUserId = null
+                        } else {
+                            _activeMessages.value = list.filter { myUid !in it.deletedForUsers }
+                            if (list.any { it.receiverId == myUid && !it.isRead }) {
+                                chatRepository.markConversationRead(convId, myUid)
+                            }
+                        }
+                    }
+            }
+
+            typingJob = viewModelScope.launch {
+                _connectedFriendIds
+                    .map { partnerUid in it }
+                    .distinctUntilChanged()
+                    .flatMapLatest { isFriend ->
+                        if (isFriend) chatRepository.observePartnerTyping(convId, partnerUid)
+                        else flowOf(false)
+                    }
+                    .collect { typing ->
+                        if (_activeConversationId.value == convId) {
+                            _isPartnerTyping.value = typing
+                        }
+                    }
+            }
         }
     }
 
@@ -235,8 +335,10 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         val effectiveUid = myUid.ifBlank { boundUid }
         val convId = _activeConversationId.value
         typingController.onConversationClosed()
+        openChatGateJob?.cancel()
         if (convId.isBlank() && effectiveUid.isBlank()) {
             SparkActiveSessionManager.activeChatUserId = null
+            _chatAccessDenied.value = false
             return
         }
         SparkActiveSessionManager.activeChatUserId = null
@@ -248,30 +350,81 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         _activePartnerPresence.value = UserPresence()
         _activeMessages.value = emptyList()
         _isPartnerTyping.value = false
+        _chatAccessDenied.value = false
     }
 
-    fun sendText(sender: UserProfile, partnerUid: String, text: String, onError: (String) -> Unit) {
+    fun sendText(
+        sender: UserProfile,
+        partnerUid: String,
+        text: String,
+        onQuotaUpdated: (SendMessageSecureResult) -> Unit = {},
+        onQuotaExhausted: (QuotaExhaustedException) -> Unit = {},
+        onError: (String) -> Unit
+    ) {
         typingController.clearTypingNow()
         viewModelScope.launch {
-            val res = chatRepository.sendTextMessage(sender, partnerUid, text)
+            val isConnected = partnerUid !in _blockedIds.value && (
+                partnerUid in _connectedFriendIds.value ||
+                    chatRepository.hasMutualConnection(sender.userId, partnerUid)
+                )
+            if (!isConnected) {
+                onError("Connect with this member first to start chatting.")
+                return@launch
+            }
+            val res = chatRepository.sendTextMessage(
+                sender = sender,
+                receiverId = partnerUid,
+                text = text,
+                onQuotaResult = onQuotaUpdated
+            )
             if (res.isSuccess) {
                 SparkSoundManager.playMessageSendSound(getApplication())
             } else {
-                onError(res.exceptionOrNull()?.message ?: "Failed to send message")
+                val err = res.exceptionOrNull()
+                if (err is QuotaExhaustedException) {
+                    onQuotaExhausted(err)
+                } else {
+                    onError(err?.message ?: "Failed to send message")
+                }
             }
         }
     }
 
-    fun sendImage(sender: UserProfile, partnerUid: String, imageUri: Uri, onError: (String) -> Unit) {
+    fun sendImage(
+        sender: UserProfile,
+        partnerUid: String,
+        imageUri: Uri,
+        onQuotaUpdated: (SendMessageSecureResult) -> Unit = {},
+        onQuotaExhausted: (QuotaExhaustedException) -> Unit = {},
+        onError: (String) -> Unit
+    ) {
         typingController.clearTypingNow()
         viewModelScope.launch {
+            val isConnected = partnerUid !in _blockedIds.value && (
+                partnerUid in _connectedFriendIds.value ||
+                    chatRepository.hasMutualConnection(sender.userId, partnerUid)
+                )
+            if (!isConnected) {
+                onError("Connect with this member first to start chatting.")
+                return@launch
+            }
             _isSendingMedia.value = true
-            val res = chatRepository.sendImageMessage(sender, partnerUid, imageUri)
+            val res = chatRepository.sendImageMessage(
+                sender = sender,
+                receiverId = partnerUid,
+                imageUri = imageUri,
+                onQuotaResult = onQuotaUpdated
+            )
             _isSendingMedia.value = false
             if (res.isSuccess) {
                 SparkSoundManager.playMessageSendSound(getApplication())
             } else {
-                onError(res.exceptionOrNull()?.message ?: "Failed to send photo")
+                val err = res.exceptionOrNull()
+                if (err is QuotaExhaustedException) {
+                    onQuotaExhausted(err)
+                } else {
+                    onError(err?.message ?: "Failed to send photo")
+                }
             }
         }
     }

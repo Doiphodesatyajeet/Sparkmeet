@@ -6,7 +6,10 @@
 import { verifyFirebaseIdToken } from "./auth.js";
 import { handlePerformSwipeAction } from "./swipe.js";
 import { handleSendChatMessageSecure } from "./chat.js";
-import { handleVerifyAndActivateSubscription } from "./billing.js";
+import { handleVerifyAndActivateSubscription, handleGooglePlayRtdnWebhook } from "./billing.js";
+import { handleGenerateCloudinarySignature } from "./cloudinary.js";
+import { handleGetQuotaStatus } from "./entitlement.js";
+import { handleSubmitFeedback } from "./feedback.js";
 export { RateLimiterDO } from "./rateLimiter.js";
 
 import {
@@ -18,15 +21,10 @@ import {
 import {
   handleAdminModerationAction,
   handleAdminBootstrap,
+  handleResolveFeedback,
   handleResolveReport,
   handleReviewVerificationStatus,
 } from "./admin.js";
-import {
-  getDocument,
-  beginTransaction,
-  commitWrites,
-  buildSetWrite,
-} from "./firestore.js";
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 
@@ -48,11 +46,18 @@ function jsonResponse(data, status = 200) {
 
 function errorResponse(err, status = 400) {
   const message = err?.message || String(err) || "Unknown error";
+  const payload = {
+    success: false,
+    error: message,
+  };
+  if (typeof err?.code === "string" && err.code) {
+    payload.code = err.code;
+  }
+  if (err?.details && typeof err.details === "object") {
+    payload.details = err.details;
+  }
   return new Response(
-    JSON.stringify({
-      success: false,
-      error: message,
-    }),
+    JSON.stringify(payload),
     {
       status,
       headers: corsHeaders(),
@@ -88,7 +93,39 @@ export default {
       try {
         return await handleAdmobRewardedSsvCallback(env, request.url);
       } catch (err) {
-        return errorResponse(err, 400);
+        const status =
+          typeof err?.statusCode === "number" && err.statusCode >= 400 && err.statusCode <= 599
+            ? err.statusCode
+            : 400;
+        return errorResponse(err, status);
+      }
+    }
+
+    // 3b. Google Play RTDN Pub/Sub Push Webhook (authenticated via Google Pub/Sub OIDC JWT)
+    if (pathname === "/api/v1/googlePlayRtdnWebhook") {
+      if (request.method !== "POST") {
+        return errorResponse(new Error("Method not allowed. Use POST."), 405);
+      }
+      try {
+        const contentLengthHeader = request.headers.get("Content-Length");
+        if (contentLengthHeader !== null) {
+          const declaredLength = Number(contentLengthHeader);
+          if (Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BODY_BYTES) {
+            return errorResponse(new Error("Request payload too large."), 413);
+          }
+        }
+        const rawRtdnBody = await request.text();
+        if (new TextEncoder().encode(rawRtdnBody).byteLength > MAX_JSON_BODY_BYTES) {
+          return errorResponse(new Error("Request payload too large."), 413);
+        }
+        const res = await handleGooglePlayRtdnWebhook(env, request, rawRtdnBody);
+        return jsonResponse(res);
+      } catch (err) {
+        const status =
+          typeof err?.statusCode === "number" && err.statusCode >= 400 && err.statusCode <= 599
+            ? err.statusCode
+            : 503;
+        return errorResponse(err, status);
       }
     }
 
@@ -131,7 +168,11 @@ export default {
         return errorResponse(new Error("Request payload too large."), 413);
       }
 
-      if (endpoint === "verifyAndActivateSubscription") {
+      if (
+        endpoint === "verifyAndActivateSubscription" ||
+        endpoint === "submitFeedback" ||
+        endpoint === "resolveFeedback"
+      ) {
         if (!rawBody.trim()) {
           return errorResponse(new Error("Valid JSON object body is required."), 400);
         }
@@ -154,6 +195,15 @@ export default {
         // --- Swipes & Matches ---
         case "performSwipeAction": {
           const res = await handlePerformSwipeAction(env, authUser, body);
+          return jsonResponse(res);
+        }
+
+        // --- Cloudinary Secure Upload Signatures ---
+        case "generateCloudinarySignature": {
+          if (request.method !== "POST") {
+            return errorResponse(new Error("Method not allowed. Use POST."), 405);
+          }
+          const res = await handleGenerateCloudinarySignature(env, request, authUser, body);
           return jsonResponse(res);
         }
 
@@ -188,33 +238,20 @@ export default {
           return jsonResponse(res);
         }
 
-        // --- Boost Activation ---
+        // --- Quota & Entitlement Status ---
+        case "getQuotaStatus": {
+          const res = await handleGetQuotaStatus(env, authUser);
+          return jsonResponse(res);
+        }
+
+        // --- Boost Activation (Direct unverified activation permanently disabled; use Rewarded Ad SSV purpose="SPOTLIGHT") ---
         case "activateUserBoost": {
-          const callerUid = authUser.uid;
-          const now = Date.now();
-          const boostEnd = now + 30 * 60 * 1000; // 30 minutes boost
-
-          const tx = await beginTransaction(env);
-          const callerDoc = await getDocument(env, `users/${callerUid}`, tx);
-          if (!callerDoc?.data) throw new Error("Caller profile not found.");
-
-          const writes = [
-            buildSetWrite(env, `users/${callerUid}`, {
-              boostEndTime: boostEnd,
-              isBoostActive: true,
-              updatedAt: now,
-            }, true),
-            buildSetWrite(env, `users/${callerUid}/usage/current`, {
-              boostEndTime: boostEnd,
-              updatedAt: now,
-            }, true),
-          ];
-
-          await commitWrites(env, writes, tx);
-          return jsonResponse({
-            success: true,
-            boostEndTime: boostEnd,
-          });
+          const err = new Error(
+            "Direct unverified boost activation is disabled. Complete a verified Spotlight session via AdMob SSV."
+          );
+          err.statusCode = 403;
+          err.code = "UNVERIFIED_BOOST_FORBIDDEN";
+          throw err;
         }
 
         // --- Admin Moderation Actions ---
@@ -283,6 +320,23 @@ export default {
 
         case "bootstrapPrimaryAdmin": {
           const res = await handleAdminBootstrap(env, authUser, body);
+          return jsonResponse(res);
+        }
+
+        // --- In-App User Feedback & Child Safety ---
+        case "submitFeedback": {
+          if (request.method !== "POST") {
+            return errorResponse(new Error("Method not allowed. Use POST."), 405);
+          }
+          const res = await handleSubmitFeedback(env, authUser, body);
+          return jsonResponse(res);
+        }
+
+        case "resolveFeedback": {
+          if (request.method !== "POST") {
+            return errorResponse(new Error("Method not allowed. Use POST."), 405);
+          }
+          const res = await handleResolveFeedback(env, authUser, body);
           return jsonResponse(res);
         }
 

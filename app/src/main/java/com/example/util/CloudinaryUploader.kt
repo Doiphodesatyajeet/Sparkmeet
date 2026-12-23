@@ -27,7 +27,7 @@ object CloudinaryUploader {
         .build()
 
     suspend fun uploadImage(context: Context, imageUri: Uri): String? = withContext(Dispatchers.IO) {
-        android.util.Log.i("CloudinaryUploader", "[PHOTO_UPLOAD_STARTED] Initiating Cloudinary photo upload")
+        android.util.Log.i("CloudinaryUploader", "[PHOTO_UPLOAD_STARTED] Initiating Cloudinary photo upload (unsigned preset)")
         try {
             val compressedBytes = compressImage(context, imageUri) ?: run {
                 android.util.Log.e("CloudinaryUploader", "[PHOTO_UPLOAD_FAILED] Failed to compress image")

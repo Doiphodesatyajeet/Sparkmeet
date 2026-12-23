@@ -95,7 +95,7 @@ class WelcomeShareCardTest {
             .assertTextContains("समाज से जुड़ें, आगे बढ़ें!")
         composeTestRule.onNodeWithTag("welcome_card_cta")
             .assertIsDisplayed()
-            .assertTextContains("Join Matang Connect")
+            .assertTextContains("Join SparkMeet")
         composeTestRule.onNodeWithTag("welcome_card_play_store_link")
             .assertIsDisplayed()
             .assertTextContains("https://play.google.com/store/apps/details?id=com.aistudio.sparkmeet.app")
@@ -136,7 +136,7 @@ class WelcomeShareCardTest {
         composeTestRule.onNodeWithTag("welcome_card_community_message")
             .assertTextContains("समाज से जुड़ें, आगे बढ़ें!")
         composeTestRule.onNodeWithTag("welcome_card_cta")
-            .assertTextContains("Join Matang Connect")
+            .assertTextContains("Join SparkMeet")
         composeTestRule.onNodeWithTag("welcome_card_play_store_link")
             .assertTextContains("https://play.google.com/store/apps/details?id=com.aistudio.sparkmeet.app")
     }
@@ -202,10 +202,10 @@ class WelcomeShareCardTest {
         val sharedText = targetIntent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         assertTrue(sharedText.contains("Sneha Jadhav"))
         assertTrue(sharedText.contains("@sneha_j"))
-        assertTrue(sharedText.contains("Matang Connect"))
+        assertTrue(sharedText.contains("SparkMeet"))
         assertTrue(sharedText.contains("आपला समाज, आपली ओळख"))
         assertTrue(sharedText.contains("समाज से जुड़ें, आगे बढ़ें!"))
-        assertTrue(sharedText.contains("Join Matang Connect"))
+        assertTrue(sharedText.contains("Join SparkMeet"))
         assertTrue(sharedText.contains("https://play.google.com/store/apps/details?id=com.aistudio.sparkmeet.app"))
 
         // Skip cleanly navigates to Home

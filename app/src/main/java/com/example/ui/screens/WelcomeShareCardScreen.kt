@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,8 +50,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -66,17 +63,18 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.UserProfile
-import com.example.ui.theme.BrandMasterPurple
-import com.example.ui.theme.BrandPurple
-import com.example.ui.theme.BrandPurpleDeep
-import com.example.ui.theme.BrandPurpleBright
-import com.example.ui.theme.BrandVioletAccent
-import com.example.ui.theme.LightOutline
-import com.example.ui.theme.LightSurfaceContainer
-import com.example.ui.theme.LightSurfaceVariant
-import com.example.ui.theme.SparkAmber
-import com.example.ui.theme.TextPrimaryLight
-import com.example.ui.theme.TextSecondaryLight
+import com.example.ui.theme.BorderColor
+import com.example.ui.theme.CardBackground
+import com.example.ui.theme.DarkObsidianColors
+import com.example.ui.theme.ElevatedSurface
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryGold
+import com.example.ui.theme.PrimaryText
+import com.example.ui.theme.RoyalGoldColors
+import com.example.ui.theme.SecondaryBackground
+import com.example.ui.theme.SecondaryGold
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftGold
 import com.example.util.WelcomeCardGenerator
 import kotlinx.coroutines.launch
 
@@ -109,7 +107,7 @@ fun WelcomeShareCardScreen(
     BackHandler(onBack = onContinueToHome)
 
     Surface(
-        color = MaterialTheme.colorScheme.background,
+        color = PrimaryBackground,
         modifier = Modifier
             .fillMaxSize()
             .testTag("welcome_share_card_screen")
@@ -125,23 +123,23 @@ fun WelcomeShareCardScreen(
                 .widthIn(max = 520.dp)
         ) {
             Text(
-                text = "Welcome to Matang Connect!",
+                text = "Welcome to SparkMeet!",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = PrimaryText,
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Your community welcome card is ready. Share it with friends and family on WhatsApp or Instagram.",
+                text = "Your profile invite card is ready. Share it with friends on WhatsApp or Instagram.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = SecondaryText,
                 textAlign = TextAlign.Center
             )
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            MatangWelcomeShareCard(
+            SparkMeetWelcomeShareCard(
                 profile = currentUser,
                 avatarBitmap = loadedAvatarBitmap,
                 modifier = Modifier
@@ -177,8 +175,8 @@ fun WelcomeShareCardScreen(
                 enabled = !isGeneratingShare,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = BrandMasterPurple,
-                    contentColor = Color.White
+                    containerColor = PrimaryGold,
+                    contentColor = PrimaryBackground
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -188,7 +186,7 @@ fun WelcomeShareCardScreen(
             ) {
                 if (isGeneratingShare) {
                     CircularProgressIndicator(
-                        color = Color.White,
+                        color = PrimaryBackground,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(20.dp)
                     )
@@ -226,7 +224,7 @@ fun WelcomeShareCardScreen(
                     text = "Skip",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = SecondaryGold
                 )
             }
         }
@@ -234,7 +232,7 @@ fun WelcomeShareCardScreen(
 }
 
 @Composable
-fun MatangWelcomeShareCard(
+fun SparkMeetWelcomeShareCard(
     profile: UserProfile,
     avatarBitmap: Bitmap?,
     modifier: Modifier = Modifier
@@ -245,14 +243,14 @@ fun MatangWelcomeShareCard(
 
     Surface(
         shape = cardShape,
-        color = Color.White,
-        border = BorderStroke(1.5.dp, LightOutline),
+        color = CardBackground,
+        border = BorderStroke(1.5.dp, SecondaryGold.copy(alpha = 0.7f)),
         modifier = modifier
             .shadow(
                 elevation = 16.dp,
                 shape = cardShape,
-                ambientColor = BrandPurpleDeep.copy(alpha = 0.25f),
-                spotColor = BrandMasterPurple.copy(alpha = 0.28f)
+                ambientColor = PrimaryGold.copy(alpha = 0.2f),
+                spotColor = PrimaryGold.copy(alpha = 0.25f)
             )
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -260,29 +258,21 @@ fun MatangWelcomeShareCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                // Purple Hero Banner
+                // Obsidian + Gold Hero Banner
                 Box(
                     contentAlignment = Alignment.TopCenter,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(heroHeight)
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    BrandPurpleDeep,
-                                    BrandMasterPurple,
-                                    BrandVioletAccent
-                                )
-                            )
-                        )
+                        .background(Brush.linearGradient(colors = DarkObsidianColors))
                         .drawBehind {
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.09f),
+                                color = PrimaryGold.copy(alpha = 0.14f),
                                 radius = size.width * 0.28f,
                                 center = Offset(size.width * 0.92f, size.height * 0.16f)
                             )
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.08f),
+                                color = SecondaryGold.copy(alpha = 0.10f),
                                 radius = size.width * 0.22f,
                                 center = Offset(size.width * 0.08f, size.height * 0.88f)
                             )
@@ -293,24 +283,23 @@ fun MatangWelcomeShareCard(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(42.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.18f))
-                                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(7.dp)
+                                .background(SecondaryBackground)
+                                .border(1.dp, SecondaryGold.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+                                .padding(6.dp)
                         ) {
                             Image(
-                                painter = painterResource(id = R.drawable.img_matang_connect_mark_white),
-                                contentDescription = "Matang Connect Logo",
+                                painter = painterResource(id = R.drawable.ic_sparkmeet_emblem),
+                                contentDescription = "SparkMeet Logo",
                                 contentScale = ContentScale.Fit,
-                                colorFilter = ColorFilter.tint(Color.White),
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = WelcomeCardGenerator.APP_NAME,
-                            color = Color.White,
+                            color = PrimaryText,
                             fontSize = 21.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = (-0.3).sp
@@ -318,7 +307,7 @@ fun MatangWelcomeShareCard(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = WelcomeCardGenerator.TAGLINE,
-                            color = Color(0xFFF3EEFF),
+                            color = SecondaryGold,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.testTag("welcome_card_tagline")
@@ -326,22 +315,21 @@ fun MatangWelcomeShareCard(
                     }
                 }
 
-                // Space for lower half of overlapping avatar
                 Spacer(modifier = Modifier.height((avatarSize / 2) + 14.dp))
 
                 Text(
-                    text = "WELCOME TO THE COMMUNITY",
-                    color = SparkAmber,
+                    text = "WELCOME TO SPARKMEET",
+                    color = PrimaryGold,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.sp
+                    letterSpacing = 1.2.sp
                 )
 
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
                     text = profile.displayName,
-                    color = TextPrimaryLight,
+                    color = PrimaryText,
                     fontSize = 23.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center,
@@ -356,12 +344,12 @@ fun MatangWelcomeShareCard(
 
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = LightSurfaceVariant,
-                    border = BorderStroke(1.dp, LightOutline)
+                    color = ElevatedSurface,
+                    border = BorderStroke(1.dp, BorderColor)
                 ) {
                     Text(
                         text = profile.displayHandle,
-                        color = BrandMasterPurple,
+                        color = SoftGold,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
@@ -372,11 +360,10 @@ fun MatangWelcomeShareCard(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Community message box
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = LightSurfaceContainer,
-                    border = BorderStroke(1.dp, LightOutline),
+                    color = SecondaryBackground,
+                    border = BorderStroke(1.dp, BorderColor),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
@@ -387,7 +374,7 @@ fun MatangWelcomeShareCard(
                     ) {
                         Text(
                             text = WelcomeCardGenerator.COMMUNITY_MESSAGE,
-                            color = BrandPurpleDeep,
+                            color = SecondaryGold,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold,
                             textAlign = TextAlign.Center,
@@ -396,7 +383,7 @@ fun MatangWelcomeShareCard(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "${WelcomeCardGenerator.APP_NAME} • ${WelcomeCardGenerator.TAGLINE}",
-                            color = TextSecondaryLight,
+                            color = SecondaryText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             textAlign = TextAlign.Center
@@ -406,23 +393,18 @@ fun MatangWelcomeShareCard(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Join CTA Pill
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .padding(horizontal = 32.dp)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(BrandMasterPurple, BrandPurpleBright)
-                            )
-                        )
+                        .background(Brush.horizontalGradient(colors = RoyalGoldColors))
                         .padding(vertical = 11.dp, horizontal = 20.dp)
                 ) {
                     Text(
                         text = WelcomeCardGenerator.CTA_LABEL,
-                        color = Color.White,
+                        color = PrimaryBackground,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.testTag("welcome_card_cta")
@@ -433,7 +415,7 @@ fun MatangWelcomeShareCard(
 
                 Text(
                     text = WelcomeCardGenerator.PLAY_STORE_URL,
-                    color = TextSecondaryLight,
+                    color = SecondaryText,
                     fontSize = 11.sp,
                     textAlign = TextAlign.Center,
                     lineHeight = 15.sp,
@@ -454,9 +436,8 @@ fun MatangWelcomeShareCard(
                     .size(avatarSize)
                     .shadow(10.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(Color.White)
-                    .border(4.dp, Color.White, CircleShape)
-                    .border(1.5.dp, LightOutline, CircleShape)
+                    .background(PrimaryBackground)
+                    .border(3.dp, SecondaryGold, CircleShape)
                     .padding(4.dp)
             ) {
                 WelcomeCardAvatar(
@@ -481,11 +462,7 @@ private fun WelcomeCardAvatar(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(BrandPurple, BrandPurpleDeep)
-                )
-            )
+            .background(Brush.linearGradient(colors = DarkObsidianColors))
     ) {
         if (avatarBitmap != null) {
             Image(
@@ -497,18 +474,17 @@ private fun WelcomeCardAvatar(
                     .testTag("welcome_card_photo_avatar")
             )
         } else {
-            // Default premium purple avatar (always visible if no uploaded photo or while loading/on error)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .border(1.5.dp, SecondaryGold.copy(alpha = 0.65f), CircleShape)
                     .testTag("welcome_card_default_avatar")
             ) {
                 Icon(
                     imageVector = Icons.Default.Person,
                     contentDescription = "${profile.displayName} avatar",
-                    tint = Color.White,
+                    tint = SecondaryGold,
                     modifier = Modifier.size(48.dp)
                 )
             }

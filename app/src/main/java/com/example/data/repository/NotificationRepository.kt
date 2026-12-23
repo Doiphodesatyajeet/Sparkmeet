@@ -35,7 +35,7 @@ class NotificationRepository(
                         notificationId = data.readString("notificationId").ifBlank { doc.id },
                         userId = data.readString("userId").ifBlank { uid },
                         actorId = data.readString("actorId"),
-                        actorName = data.readString("actorName").ifBlank { "Matang Connect" },
+                        actorName = data.readString("actorName").ifBlank { "SparkMeet" },
                         actorPhotoUrl = data.readString("actorPhotoUrl"),
                         type = data.readString("type"),
                         title = data.readString("title"),

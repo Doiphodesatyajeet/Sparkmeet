@@ -3,4 +3,7 @@
     <cache-path
         name="shared_welcome_cards"
         path="welcome_cards/" />
+    <cache-path
+        name="camera_photos"
+        path="camera_photos/" />
 </paths>

@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.sparkmeet.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 71
-    versionName = "71.0"
+    versionCode = 74
+    versionName = "74.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -75,6 +75,9 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       isReturnDefaultValues = true
+      all {
+        it.maxHeapSize = "2048m"
+      }
     }
   }
 }

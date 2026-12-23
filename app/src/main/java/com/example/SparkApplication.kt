@@ -2,7 +2,6 @@ package com.example
 
 import android.app.Application
 import android.util.Log
-import com.example.ads.AdMobManager
 import com.example.service.SparkNotificationHelper
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -16,7 +15,7 @@ class SparkApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        Log.i(TAG, "[SPARK][APP] Application onCreate - Initializing notification channels, Firebase & AdMob")
+        Log.i(TAG, "[SPARK][APP] Application onCreate - Initializing notification channels & Firebase")
 
         // 1. Initialize Notification Channels early for all Android O+ devices
         try {
@@ -48,15 +47,6 @@ class SparkApplication : Application() {
             Log.i(TAG, "[SPARK][FCM] FirebaseMessaging isAutoInitEnabled set to true")
         } catch (e: Exception) {
             Log.w(TAG, "[SPARK][FCM] Failed to set isAutoInitEnabled: ${e.message}")
-        }
-
-        // 4. Initialize AdMob asynchronously without blocking Application.onCreate() with WebView setup
-
-        // 5. Early AdMob initialization
-        try {
-            AdMobManager.getInstance(this).initialize()
-        } catch (e: Exception) {
-            Log.e(TAG, "[SPARK][APP] Error during early AdMob initialization", e)
         }
     }
 }

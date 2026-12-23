@@ -188,7 +188,7 @@ class FeedRepository(
                         commentId = data.readString("commentId").ifBlank { doc.id },
                         postId = postId,
                         authorId = data.readString("authorId"),
-                        authorName = data.readString("authorName").ifBlank { "Matang Connect Member" },
+                        authorName = data.readString("authorName").ifBlank { "SparkMeet Member" },
                         authorPhotoUrl = data.readString("authorPhotoUrl"),
                         text = data.readString("text"),
                         createdAt = data.readEpochMillis("createdAt")

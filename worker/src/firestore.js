@@ -109,6 +109,30 @@ function assertSafeDocPath(docPath) {
   return clean;
 }
 
+async function buildFirestoreHttpError(prefix, res) {
+  let firestoreStatus = "";
+  let detailMsg = "";
+  try {
+    const errJson = await res.json();
+    if (errJson?.error) {
+      if (typeof errJson.error.status === "string") {
+        firestoreStatus = errJson.error.status;
+      }
+      if (typeof errJson.error.message === "string") {
+        detailMsg = errJson.error.message;
+      }
+    }
+  } catch {
+    // Ignore non-JSON error responses
+  }
+  const suffix = firestoreStatus ? ` ${firestoreStatus}` : "";
+  const err = new Error(`${prefix} (HTTP ${res.status}${suffix})`);
+  err.statusCode = res.status;
+  if (firestoreStatus) err.firestoreStatus = firestoreStatus;
+  if (detailMsg) err.firestoreMessage = detailMsg;
+  return err;
+}
+
 /**
  * Fetch a single document by its path (e.g. "users/alice").
  */
@@ -136,7 +160,7 @@ export async function getDocument(env, docPath, transactionId = null) {
     return null;
   }
   if (!res.ok) {
-    throw new Error(`Firestore getDocument failed (HTTP ${res.status})`);
+    throw await buildFirestoreHttpError("Firestore getDocument failed", res);
   }
 
   const doc = await res.json();
@@ -171,7 +195,7 @@ export async function beginTransaction(env) {
   });
 
   if (!res.ok) {
-    throw new Error(`Firestore beginTransaction failed (HTTP ${res.status})`);
+    throw await buildFirestoreHttpError("Firestore beginTransaction failed", res);
   }
 
   const data = await res.json();
@@ -205,7 +229,7 @@ export async function commitWrites(env, writes, transactionId = null) {
   });
 
   if (!res.ok) {
-    throw new Error(`Firestore commit failed (HTTP ${res.status})`);
+    throw await buildFirestoreHttpError("Firestore commit failed", res);
   }
 
   return await res.json();

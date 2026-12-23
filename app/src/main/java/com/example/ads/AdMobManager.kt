@@ -23,6 +23,7 @@ import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdOptions
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
 import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAd
 import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAdLoadCallback
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +44,12 @@ enum class RewardedAdState {
     AD_READY,
     AD_LOADING,
     AD_NOT_AVAILABLE
+}
+
+enum class AdEntitlementStatus {
+    UNRESOLVED,
+    FREE,
+    PREMIUM
 }
 
 enum class AdSlotType(val typeName: String, val adUnitId: String) {
@@ -99,7 +106,15 @@ class AdMobManager private constructor(private val context: Context) {
     private val isInitializing = AtomicBoolean(false)
     @Volatile
     private var isInitialized = false
+    @Volatile
+    private var entitlementStatus: AdEntitlementStatus = AdEntitlementStatus.UNRESOLVED
+    @Volatile
     private var isPremiumUser = false
+    @Volatile
+    private var entitlementGeneration = 0L
+
+    private val _entitlementStatusFlow = MutableStateFlow(AdEntitlementStatus.UNRESOLVED)
+    val entitlementStatusFlow: StateFlow<AdEntitlementStatus> = _entitlementStatusFlow.asStateFlow()
 
     private var appOpenAd: AppOpenAd? = null
     private var appOpenAdLoadedTime: Long = 0L
@@ -144,19 +159,28 @@ class AdMobManager private constructor(private val context: Context) {
 
     init {
         registerNetworkCallback()
-        initMobileAds()
     }
 
+    fun isAdLoadingAllowed(): Boolean = entitlementStatus == AdEntitlementStatus.FREE
+
+    fun currentEntitlementStatus(): AdEntitlementStatus = entitlementStatus
+
     fun initialize() {
+        if (!isAdLoadingAllowed()) return
         initMobileAds()
     }
 
     @Synchronized
     private fun initMobileAds() {
-        if (isInitialized || isPremiumUser) return
+        if (isInitialized || !isAdLoadingAllowed()) return
+        val initGen = entitlementGeneration
         if (isInitializing.compareAndSet(false, true)) {
             initExecutor.execute {
                 try {
+                    if (initGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                        isInitializing.set(false)
+                        return@execute
+                    }
                     val reqConfig = MobileAds.getRequestConfiguration().toBuilder()
                         .setTestDeviceIds(listOf(AdRequest.DEVICE_ID_EMULATOR))
                         .build()
@@ -164,12 +188,14 @@ class AdMobManager private constructor(private val context: Context) {
                     MobileAds.initialize(context) {
                         isInitialized = true
                         isInitializing.set(false)
-                        if (!isPremiumUser) {
-                            mainHandler.postDelayed({
-                                if (!isPremiumUser && !isRewardedAdValid()) preloadRewardedAd()
-                                if (!isPremiumUser && !isAppOpenAdValid()) preloadAppOpenAd()
-                                if (!isPremiumUser && !isInterstitialAdValid()) preloadInterstitialAd()
-                            }, 1500L)
+                        if (initGen == entitlementGeneration && isAdLoadingAllowed()) {
+                            mainHandler.post {
+                                if (initGen == entitlementGeneration && isAdLoadingAllowed()) {
+                                    if (!isRewardedAdValid()) preloadRewardedAd()
+                                    if (!isAppOpenAdValid()) preloadAppOpenAd()
+                                    if (!isInterstitialAdValid()) preloadInterstitialAd()
+                                }
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -187,11 +213,10 @@ class AdMobManager private constructor(private val context: Context) {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             connectivityManager?.registerNetworkCallback(builder.build(), object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    val netGen = entitlementGeneration
                     mainHandler.post {
-                        if (!isPremiumUser && isInitialized) {
-                            mainHandler.postDelayed({
-                                if (!isPremiumUser && !isRewardedAdValid()) preloadRewardedAd()
-                            }, 2000L)
+                        if (netGen == entitlementGeneration && isAdLoadingAllowed() && isInitialized && !isRewardedAdValid()) {
+                            preloadRewardedAd()
                         }
                     }
                 }
@@ -201,13 +226,38 @@ class AdMobManager private constructor(private val context: Context) {
         }
     }
 
-    fun updatePremiumStatus(isPremium: Boolean) {
-        this.isPremiumUser = isPremium
-        if (isPremium) {
-            destroyAllAds()
-        } else if (!isInitialized) {
-            initMobileAds()
+    fun isPremiumAdFree(): Boolean = isPremiumUser
+
+    fun updateEntitlementStatus(status: AdEntitlementStatus) {
+        val statusChanged: Boolean
+        synchronized(this) {
+            statusChanged = this.entitlementStatus != status
+            if (statusChanged) {
+                entitlementGeneration += 1L
+                this.entitlementStatus = status
+                this.isPremiumUser = (status == AdEntitlementStatus.PREMIUM)
+                _entitlementStatusFlow.value = status
+            }
         }
+        when (status) {
+            AdEntitlementStatus.PREMIUM,
+            AdEntitlementStatus.UNRESOLVED -> {
+                if (statusChanged) {
+                    destroyAllAds()
+                }
+            }
+            AdEntitlementStatus.FREE -> {
+                if (!isInitialized) {
+                    initMobileAds()
+                } else if (statusChanged) {
+                    preloadSecondaryRewardedAd()
+                }
+            }
+        }
+    }
+
+    fun updatePremiumStatus(isPremium: Boolean) {
+        updateEntitlementStatus(if (isPremium) AdEntitlementStatus.PREMIUM else AdEntitlementStatus.FREE)
     }
 
     private fun buildAdRequest(): AdRequest = AdRequest.Builder().build()
@@ -270,7 +320,7 @@ class AdMobManager private constructor(private val context: Context) {
     }
 
     fun preloadRewardedAd() {
-        if (isPremiumUser) {
+        if (!isAdLoadingAllowed()) {
             _rewardedAdState.value = RewardedAdState.AD_NOT_AVAILABLE
             return
         }
@@ -283,6 +333,7 @@ class AdMobManager private constructor(private val context: Context) {
             return
         }
 
+        val loadGen = entitlementGeneration
         rewardedAd = null
         slotStates[AdSlotType.REWARDED] = AdState.LOADING
         updateRewardedUiState()
@@ -294,6 +345,9 @@ class AdMobManager private constructor(private val context: Context) {
                 buildAdRequest(),
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         rewardedAd = ad
                         rewardedAdLoadedTime = System.currentTimeMillis()
                         isRewardedLoading.set(false)
@@ -303,6 +357,9 @@ class AdMobManager private constructor(private val context: Context) {
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         rewardedAd = null
                         isRewardedLoading.set(false)
                         slotStates[AdSlotType.REWARDED] = AdState.FAILED
@@ -310,20 +367,26 @@ class AdMobManager private constructor(private val context: Context) {
                         val delay = getRetryDelay(rewardedRetryAttempt++)
                         logAdLoadFailure("Rewarded", loadAdError, delay)
                         rewardedRetryRunnable?.let { mainHandler.removeCallbacks(it) }
-                        rewardedRetryRunnable = Runnable { preloadRewardedAd() }
+                        rewardedRetryRunnable = Runnable {
+                            if (loadGen == entitlementGeneration && isAdLoadingAllowed()) {
+                                preloadRewardedAd()
+                            }
+                        }
                         mainHandler.postDelayed(rewardedRetryRunnable!!, delay)
                     }
                 }
             )
         } catch (e: Exception) {
-            isRewardedLoading.set(false)
-            slotStates[AdSlotType.REWARDED] = AdState.FAILED
-            updateRewardedUiState()
+            if (loadGen == entitlementGeneration) {
+                isRewardedLoading.set(false)
+                slotStates[AdSlotType.REWARDED] = AdState.FAILED
+                updateRewardedUiState()
+            }
         }
     }
 
     fun preloadRewardedInterstitialAd() {
-        if (isPremiumUser) return
+        if (!isAdLoadingAllowed()) return
         if (!isInitialized) initMobileAds()
         if (!isRewardedInterstitialLoading.compareAndSet(false, true)) return
         if (isRewardedInterstitialAdValid()) {
@@ -333,6 +396,7 @@ class AdMobManager private constructor(private val context: Context) {
             return
         }
 
+        val loadGen = entitlementGeneration
         rewardedInterstitialAd = null
         slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.LOADING
         updateRewardedUiState()
@@ -344,6 +408,9 @@ class AdMobManager private constructor(private val context: Context) {
                 buildAdRequest(),
                 object : RewardedInterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedInterstitialAd) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         rewardedInterstitialAd = ad
                         rewardedInterstitialAdLoadedTime = System.currentTimeMillis()
                         isRewardedInterstitialLoading.set(false)
@@ -353,6 +420,9 @@ class AdMobManager private constructor(private val context: Context) {
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         rewardedInterstitialAd = null
                         isRewardedInterstitialLoading.set(false)
                         slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.FAILED
@@ -360,19 +430,26 @@ class AdMobManager private constructor(private val context: Context) {
                         val delay = getRetryDelay(rewardedInterstitialRetryAttempt++)
                         logAdLoadFailure("RewardedInterstitial", loadAdError, delay)
                         rewardedInterstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
-                        rewardedInterstitialRetryRunnable = Runnable { preloadRewardedInterstitialAd() }
+                        rewardedInterstitialRetryRunnable = Runnable {
+                            if (loadGen == entitlementGeneration && isAdLoadingAllowed()) {
+                                preloadRewardedInterstitialAd()
+                            }
+                        }
                         mainHandler.postDelayed(rewardedInterstitialRetryRunnable!!, delay)
                     }
                 }
             )
         } catch (e: Exception) {
-            isRewardedInterstitialLoading.set(false)
-            slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.FAILED
-            updateRewardedUiState()
+            if (loadGen == entitlementGeneration) {
+                isRewardedInterstitialLoading.set(false)
+                slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.FAILED
+                updateRewardedUiState()
+            }
         }
     }
 
     fun preloadSecondaryRewardedAd() {
+        if (!isAdLoadingAllowed()) return
         if (!isRewardedAdValid()) {
             preloadRewardedAd()
         } else if (!isRewardedInterstitialAdValid()) {
@@ -384,19 +461,31 @@ class AdMobManager private constructor(private val context: Context) {
         activity: Activity,
         onRewardEarned: () -> Unit,
         onAdNotReady: (() -> Unit)? = null,
-        onAdDismissedWithoutReward: (() -> Unit)? = null
+        onAdDismissedWithoutReward: (() -> Unit)? = null,
+        ssvUserId: String? = null,
+        ssvCustomData: String? = null
     ) {
+        if (!isAdLoadingAllowed()) {
+            destroyAllAds()
+            onAdNotReady?.invoke()
+            return
+        }
         if (activity.isFinishing || activity.isDestroyed) {
             onAdNotReady?.invoke()
             return
         }
 
+        val showGen = entitlementGeneration
         if (isRewardedAdValid()) {
             val ad = rewardedAd
             rewardedAd = null
             slotStates[AdSlotType.REWARDED] = AdState.SHOWING
             updateRewardedUiState()
             if (ad != null) {
+                val ssvOptions = buildSsvOptions(ssvUserId, ssvCustomData)
+                if (ssvOptions != null) {
+                    ad.setServerSideVerificationOptions(ssvOptions)
+                }
                 val rewardCallbackFired = AtomicBoolean(false)
                 ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                     override fun onAdShowedFullScreenContent() {
@@ -408,22 +497,39 @@ class AdMobManager private constructor(private val context: Context) {
                         slotStates[AdSlotType.REWARDED] = AdState.NOT_AVAILABLE
                         updateRewardedUiState()
                         if (!rewardCallbackFired.get()) onAdDismissedWithoutReward?.invoke()
-                        mainHandler.postDelayed({ preloadRewardedAd() }, 1000L)
+                        mainHandler.postDelayed({
+                            if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                                preloadRewardedAd()
+                            }
+                        }, 1000L)
                     }
 
                     override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                         isShowingFullScreenAd = false
                         slotStates[AdSlotType.REWARDED] = AdState.FAILED
                         updateRewardedUiState()
-                        preloadRewardedAd()
+                        if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                            preloadRewardedAd()
+                        }
                         onAdNotReady?.invoke()
                     }
                 }
 
-                ad.show(activity) {
-                    if (rewardCallbackFired.compareAndSet(false, true)) {
-                        onRewardEarned()
+                try {
+                    ad.show(activity) {
+                        if (rewardCallbackFired.compareAndSet(false, true)) {
+                            onRewardEarned()
+                        }
                     }
+                } catch (e: Exception) {
+                    Log.w(TAG, "$LOG_PREFIX Failed to show RewardedAd: ${e.message}")
+                    isShowingFullScreenAd = false
+                    slotStates[AdSlotType.REWARDED] = AdState.FAILED
+                    updateRewardedUiState()
+                    if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                        preloadRewardedAd()
+                    }
+                    onAdNotReady?.invoke()
                 }
                 return
             }
@@ -434,7 +540,9 @@ class AdMobManager private constructor(private val context: Context) {
                 activity = activity,
                 onRewardEarned = onRewardEarned,
                 onAdNotReady = onAdNotReady,
-                onAdDismissedWithoutReward = onAdDismissedWithoutReward
+                onAdDismissedWithoutReward = onAdDismissedWithoutReward,
+                ssvUserId = ssvUserId,
+                ssvCustomData = ssvCustomData
             )
             return
         }
@@ -450,18 +558,31 @@ class AdMobManager private constructor(private val context: Context) {
         activity: Activity,
         onRewardEarned: () -> Unit,
         onAdNotReady: (() -> Unit)? = null,
-        onAdDismissedWithoutReward: (() -> Unit)? = null
+        onAdDismissedWithoutReward: (() -> Unit)? = null,
+        ssvUserId: String? = null,
+        ssvCustomData: String? = null
     ) {
+        if (!isAdLoadingAllowed()) {
+            destroyAllAds()
+            onAdNotReady?.invoke()
+            return
+        }
         if (activity.isFinishing || activity.isDestroyed) {
             onAdNotReady?.invoke()
             return
         }
 
+        val showGen = entitlementGeneration
         val ad = rewardedInterstitialAd
         if (ad != null && isRewardedInterstitialAdValid()) {
             rewardedInterstitialAd = null
             slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.SHOWING
             updateRewardedUiState()
+
+            val ssvOptions = buildSsvOptions(ssvUserId, ssvCustomData)
+            if (ssvOptions != null) {
+                ad.setServerSideVerificationOptions(ssvOptions)
+            }
 
             val rewardCallbackFired = AtomicBoolean(false)
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
@@ -474,22 +595,39 @@ class AdMobManager private constructor(private val context: Context) {
                     slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.NOT_AVAILABLE
                     updateRewardedUiState()
                     if (!rewardCallbackFired.get()) onAdDismissedWithoutReward?.invoke()
-                    mainHandler.postDelayed({ preloadRewardedInterstitialAd() }, 1000L)
+                    mainHandler.postDelayed({
+                        if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                            preloadRewardedInterstitialAd()
+                        }
+                    }, 1000L)
                 }
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     isShowingFullScreenAd = false
                     slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.FAILED
                     updateRewardedUiState()
-                    preloadRewardedInterstitialAd()
+                    if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                        preloadRewardedInterstitialAd()
+                    }
                     onAdNotReady?.invoke()
                 }
             }
 
-            ad.show(activity) {
-                if (rewardCallbackFired.compareAndSet(false, true)) {
-                    onRewardEarned()
+            try {
+                ad.show(activity) {
+                    if (rewardCallbackFired.compareAndSet(false, true)) {
+                        onRewardEarned()
+                    }
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "$LOG_PREFIX Failed to show RewardedInterstitialAd: ${e.message}")
+                isShowingFullScreenAd = false
+                slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.FAILED
+                updateRewardedUiState()
+                if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                    preloadRewardedInterstitialAd()
+                }
+                onAdNotReady?.invoke()
             }
         } else {
             preloadRewardedInterstitialAd()
@@ -497,8 +635,21 @@ class AdMobManager private constructor(private val context: Context) {
         }
     }
 
+    private fun buildSsvOptions(
+        ssvUserId: String?,
+        ssvCustomData: String?
+    ): ServerSideVerificationOptions? {
+        val cleanUser = ssvUserId?.trim().orEmpty()
+        val cleanData = ssvCustomData?.trim().orEmpty()
+        if (cleanUser.isEmpty() && cleanData.isEmpty()) return null
+        return ServerSideVerificationOptions.Builder().apply {
+            if (cleanUser.isNotEmpty()) setUserId(cleanUser)
+            if (cleanData.isNotEmpty()) setCustomData(cleanData)
+        }.build()
+    }
+
     fun preloadInterstitialAd() {
-        if (isPremiumUser) return
+        if (!isAdLoadingAllowed()) return
         if (!isInitialized) initMobileAds()
         if (!isInterstitialLoading.compareAndSet(false, true)) return
         if (isInterstitialAdValid()) {
@@ -507,6 +658,7 @@ class AdMobManager private constructor(private val context: Context) {
             return
         }
 
+        val loadGen = entitlementGeneration
         interstitialAd = null
         slotStates[AdSlotType.INTERSTITIAL] = AdState.LOADING
 
@@ -517,6 +669,9 @@ class AdMobManager private constructor(private val context: Context) {
                 buildAdRequest(),
                 object : InterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: InterstitialAd) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         interstitialAd = ad
                         interstitialAdLoadedTime = System.currentTimeMillis()
                         isInterstitialLoading.set(false)
@@ -525,25 +680,34 @@ class AdMobManager private constructor(private val context: Context) {
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         interstitialAd = null
                         isInterstitialLoading.set(false)
                         slotStates[AdSlotType.INTERSTITIAL] = AdState.FAILED
                         val delay = getRetryDelay(interstitialRetryAttempt++)
                         logAdLoadFailure("Interstitial", loadAdError, delay)
                         interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
-                        interstitialRetryRunnable = Runnable { preloadInterstitialAd() }
+                        interstitialRetryRunnable = Runnable {
+                            if (loadGen == entitlementGeneration && isAdLoadingAllowed()) {
+                                preloadInterstitialAd()
+                            }
+                        }
                         mainHandler.postDelayed(interstitialRetryRunnable!!, delay)
                     }
                 }
             )
         } catch (e: Exception) {
-            isInterstitialLoading.set(false)
-            slotStates[AdSlotType.INTERSTITIAL] = AdState.FAILED
+            if (loadGen == entitlementGeneration) {
+                isInterstitialLoading.set(false)
+                slotStates[AdSlotType.INTERSTITIAL] = AdState.FAILED
+            }
         }
     }
 
     fun onSocialTransition(activity: Activity?) {
-        if (isPremiumUser || activity == null) return
+        if (!isAdLoadingAllowed() || activity == null) return
         interactionCount++
         if (interactionCount == 3 && !isInterstitialAdValid() && !isInterstitialLoading.get()) {
             preloadInterstitialAd()
@@ -555,12 +719,13 @@ class AdMobManager private constructor(private val context: Context) {
     }
 
     fun showInterstitialAd(activity: Activity) {
-        if (isPremiumUser || isShowingFullScreenAd) return
+        if (!isAdLoadingAllowed() || isShowingFullScreenAd) return
         if (activity.isFinishing || activity.isDestroyed) return
 
         val currentTime = System.currentTimeMillis()
         if (currentTime - lastInterstitialShowTime < INTERSTITIAL_COOLDOWN_MS) return
 
+        val showGen = entitlementGeneration
         val ad = interstitialAd
         if (ad != null && isInterstitialAdValid()) {
             interstitialAd = null
@@ -574,13 +739,19 @@ class AdMobManager private constructor(private val context: Context) {
                 override fun onAdDismissedFullScreenContent() {
                     isShowingFullScreenAd = false
                     slotStates[AdSlotType.INTERSTITIAL] = AdState.NOT_AVAILABLE
-                    mainHandler.postDelayed({ preloadInterstitialAd() }, 1000L)
+                    mainHandler.postDelayed({
+                        if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                            preloadInterstitialAd()
+                        }
+                    }, 1000L)
                 }
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     isShowingFullScreenAd = false
                     slotStates[AdSlotType.INTERSTITIAL] = AdState.FAILED
-                    preloadInterstitialAd()
+                    if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                        preloadInterstitialAd()
+                    }
                 }
             }
             ad.show(activity)
@@ -590,7 +761,7 @@ class AdMobManager private constructor(private val context: Context) {
     }
 
     fun preloadAppOpenAd() {
-        if (isPremiumUser) return
+        if (!isAdLoadingAllowed()) return
         if (!isInitialized) initMobileAds()
         if (!isAppOpenLoading.compareAndSet(false, true)) return
         if (isAppOpenAdValid()) {
@@ -599,6 +770,7 @@ class AdMobManager private constructor(private val context: Context) {
             return
         }
 
+        val loadGen = entitlementGeneration
         appOpenAd = null
         slotStates[AdSlotType.APP_OPEN] = AdState.LOADING
 
@@ -609,6 +781,9 @@ class AdMobManager private constructor(private val context: Context) {
                 buildAdRequest(),
                 object : AppOpenAd.AppOpenAdLoadCallback() {
                     override fun onAdLoaded(ad: AppOpenAd) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         appOpenAd = ad
                         appOpenAdLoadedTime = System.currentTimeMillis()
                         isAppOpenLoading.set(false)
@@ -617,30 +792,40 @@ class AdMobManager private constructor(private val context: Context) {
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            return
+                        }
                         appOpenAd = null
                         isAppOpenLoading.set(false)
                         slotStates[AdSlotType.APP_OPEN] = AdState.FAILED
                         val delay = getRetryDelay(appOpenRetryAttempt++)
                         logAdLoadFailure("AppOpen", loadAdError, delay)
                         appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
-                        appOpenRetryRunnable = Runnable { preloadAppOpenAd() }
+                        appOpenRetryRunnable = Runnable {
+                            if (loadGen == entitlementGeneration && isAdLoadingAllowed()) {
+                                preloadAppOpenAd()
+                            }
+                        }
                         mainHandler.postDelayed(appOpenRetryRunnable!!, delay)
                     }
                 }
             )
         } catch (e: Exception) {
-            isAppOpenLoading.set(false)
-            slotStates[AdSlotType.APP_OPEN] = AdState.FAILED
+            if (loadGen == entitlementGeneration) {
+                isAppOpenLoading.set(false)
+                slotStates[AdSlotType.APP_OPEN] = AdState.FAILED
+            }
         }
     }
 
     fun showAppOpenAdIfAvailable(activity: Activity, isAuthOrOnboarding: Boolean = false) {
-        if (isPremiumUser || isAuthOrOnboarding || isShowingFullScreenAd) return
+        if (!isAdLoadingAllowed() || isAuthOrOnboarding || isShowingFullScreenAd) return
         if (activity.isFinishing || activity.isDestroyed) return
 
         val lastShownTime = sharedPrefs.getLong(KEY_LAST_APP_OPEN_AD_TIME, 0L)
         if (System.currentTimeMillis() - lastShownTime < FOUR_HOURS_MS) return
 
+        val showGen = entitlementGeneration
         val ad = appOpenAd
         if (ad != null && isAppOpenAdValid()) {
             appOpenAd = null
@@ -654,13 +839,19 @@ class AdMobManager private constructor(private val context: Context) {
                     isShowingFullScreenAd = false
                     slotStates[AdSlotType.APP_OPEN] = AdState.NOT_AVAILABLE
                     sharedPrefs.edit().putLong(KEY_LAST_APP_OPEN_AD_TIME, System.currentTimeMillis()).apply()
-                    mainHandler.postDelayed({ preloadAppOpenAd() }, 1000L)
+                    mainHandler.postDelayed({
+                        if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                            preloadAppOpenAd()
+                        }
+                    }, 1000L)
                 }
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     isShowingFullScreenAd = false
                     slotStates[AdSlotType.APP_OPEN] = AdState.FAILED
-                    preloadAppOpenAd()
+                    if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
+                        preloadAppOpenAd()
+                    }
                 }
             }
             ad.show(activity)
@@ -670,15 +861,30 @@ class AdMobManager private constructor(private val context: Context) {
     }
 
     fun loadNativeAd(onAdLoaded: (NativeAd) -> Unit, onAdFailed: () -> Unit) {
-        if (isPremiumUser) {
+        if (!isAdLoadingAllowed()) {
             onAdFailed()
             return
         }
+        if (!isInitialized) initMobileAds()
+        val loadGen = entitlementGeneration
         try {
             val builder = AdLoader.Builder(context, NATIVE_AD_UNIT_ID)
-                .forNativeAd { nativeAd -> onAdLoaded(nativeAd) }
+                .forNativeAd { nativeAd ->
+                    if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                        try {
+                            nativeAd.destroy()
+                        } catch (_: Exception) {}
+                        onAdFailed()
+                        return@forNativeAd
+                    }
+                    onAdLoaded(nativeAd)
+                }
                 .withAdListener(object : com.google.android.gms.ads.AdListener() {
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            onAdFailed()
+                            return
+                        }
                         logAdLoadFailure("Native", loadAdError)
                         onAdFailed()
                     }
@@ -704,10 +910,16 @@ class AdMobManager private constructor(private val context: Context) {
 
     fun destroyAllAds() {
         try {
-            rewardedRetryRunnable?.let { mainHandler.removeCallbacks(it) }
-            rewardedInterstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
-            interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
-            appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+            mainHandler.removeCallbacksAndMessages(null)
+            rewardedRetryRunnable = null
+            rewardedInterstitialRetryRunnable = null
+            interstitialRetryRunnable = null
+            appOpenRetryRunnable = null
+            isRewardedLoading.set(false)
+            isRewardedInterstitialLoading.set(false)
+            isInterstitialLoading.set(false)
+            isAppOpenLoading.set(false)
+            interactionCount = 0
             appOpenAd = null
             interstitialAd = null
             rewardedAd = null

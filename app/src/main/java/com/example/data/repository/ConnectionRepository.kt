@@ -236,12 +236,47 @@ class ConnectionRepository(
         awaitClose { reg.remove() }
     }
 
+    suspend fun hasMutualConnection(uid1: String, uid2: String): Boolean {
+        if (uid1.isBlank() || uid2.isBlank() || uid1 == uid2) return false
+        val pairId = canonicalPairId(uid1, uid2)
+        val hasConnection = runCatching {
+            firestore.collection("connections").document(pairId).get().await().exists()
+        }.getOrDefault(false)
+        if (hasConnection) return true
+        return runCatching {
+            firestore.collection("matches").document(pairId).get().await().exists()
+        }.getOrDefault(false)
+    }
+
     suspend fun sendFriendRequest(sender: UserProfile, receiver: UserProfile, note: String = ""): Result<Unit> {
         if (sender.userId.isBlank() || receiver.userId.isBlank() || sender.userId == receiver.userId) {
             return Result.failure(IllegalArgumentException("Invalid friend request target"))
         }
         return try {
+            if (hasMutualConnection(sender.userId, receiver.userId)) {
+                return Result.failure(IllegalStateException("You are already connected with ${receiver.displayName}."))
+            }
+
             val requestId = "${sender.userId}_${receiver.userId}"
+            val existingOutgoing = runCatching {
+                firestore.collection("friend_requests").document(requestId).get().await()
+            }.getOrNull()
+            if (existingOutgoing != null && existingOutgoing.exists() &&
+                existingOutgoing.getString("status") == FriendRequest.STATUS_PENDING
+            ) {
+                return Result.failure(IllegalStateException("Connection request is already pending."))
+            }
+
+            val reverseRequestId = "${receiver.userId}_${sender.userId}"
+            val existingIncoming = runCatching {
+                firestore.collection("friend_requests").document(reverseRequestId).get().await()
+            }.getOrNull()
+            if (existingIncoming != null && existingIncoming.exists() &&
+                existingIncoming.getString("status") == FriendRequest.STATUS_PENDING
+            ) {
+                return Result.failure(IllegalStateException("${receiver.displayName} has already sent you a request."))
+            }
+
             val now = System.currentTimeMillis()
             val payload = mapOf(
                 "requestId" to requestId,

@@ -22,6 +22,14 @@ export const ALLOWED_REPORT_ACTIONS = [
   "RESOLVED",
 ];
 
+export const ALLOWED_FEEDBACK_ACTIONS = [
+  "ACKNOWLEDGED",
+  "IN_REVIEW",
+  "RESOLVED",
+  "DISMISSED",
+  "ESCALATED",
+];
+
 export const ALLOWED_VERIFICATION_STATUSES = [
   "approved",
   "rejected",
@@ -637,5 +645,88 @@ export async function handleAdminModerationAction(env, authUser, body) {
     success: true,
     action,
     targetUserId,
+  };
+}
+
+/**
+ * Admin Review / Resolve In-App Feedback Endpoint
+ * Requires verified admin claim; creates audit log in admin_logs.
+ */
+export async function handleResolveFeedback(env, authUser, body) {
+  if (!authUser?.admin && authUser?.role !== "admin") {
+    const err = new Error("Unauthorized: Admin claim required.");
+    err.statusCode = 403;
+    err.code = "UNAUTHORIZED_ADMIN";
+    throw err;
+  }
+
+  const feedbackId = typeof body?.feedbackId === "string" ? body.feedbackId.trim() : "";
+  if (!feedbackId || !/^[a-zA-Z0-9_-]{3,128}$/.test(feedbackId)) {
+    const err = new Error("Valid feedbackId is required.");
+    err.statusCode = 400;
+    err.code = "INVALID_FEEDBACK_ID";
+    throw err;
+  }
+
+  const rawAction = typeof body?.action === "string" ? body.action.trim().toUpperCase() : "RESOLVED";
+  if (!ALLOWED_FEEDBACK_ACTIONS.includes(rawAction)) {
+    const err = new Error(
+      `Action '${rawAction}' is not allowed. Allowed: ${ALLOWED_FEEDBACK_ACTIONS.join(", ")}`
+    );
+    err.statusCode = 400;
+    err.code = "INVALID_FEEDBACK_ACTION";
+    throw err;
+  }
+
+  const notes = typeof body?.notes === "string" ? body.notes.trim().slice(0, 1000) : "";
+  const now = Date.now();
+  const tx = await beginTransaction(env);
+
+  const feedbackDoc = await getDocument(env, `feedback/${feedbackId}`, tx);
+  if (!feedbackDoc?.data) {
+    const err = new Error("Feedback record not found.");
+    err.statusCode = 404;
+    err.code = "FEEDBACK_NOT_FOUND";
+    throw err;
+  }
+
+  const isResolved = rawAction === "RESOLVED" || rawAction === "DISMISSED";
+  const nextStatus = rawAction;
+
+  const logId = `log_${now}_${Math.random().toString(36).slice(2, 9)}`;
+  const writes = [
+    buildSetWrite(
+      env,
+      `feedback/${feedbackId}`,
+      {
+        status: nextStatus,
+        isResolved,
+        resolutionAction: rawAction,
+        resolutionNotes: notes,
+        reviewedBy: authUser.uid,
+        reviewedAt: now,
+        updatedAt: now,
+      },
+      true
+    ),
+    buildSetWrite(env, `admin_logs/${logId}`, {
+      logId,
+      adminId: authUser.uid,
+      adminUid: authUser.uid,
+      action: `FEEDBACK_ACTION_${rawAction}`,
+      targetUserId: feedbackDoc.data.userId || "",
+      details: `Feedback ${feedbackId} updated to ${rawAction}. Notes: ${notes}`,
+      timestamp: now,
+    }),
+  ];
+
+  await commitWrites(env, writes, tx);
+
+  return {
+    success: true,
+    feedbackId,
+    status: nextStatus,
+    isResolved,
+    reviewedBy: authUser.uid,
   };
 }

@@ -10,6 +10,8 @@ import com.example.data.model.readEpochMillis
 import com.example.data.model.readString
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +48,7 @@ class FirebaseAuthIdTokenProvider(
 }
 
 /**
- * Verifies Google Play purchase tokens against the Matang Connect Cloudflare Worker
+ * Verifies Google Play purchase tokens against the SparkMeet Cloudflare Worker
  * endpoint (`/api/v1/verifyAndActivateSubscription`) using Firebase ID token Bearer auth.
  * Never grants Premium locally and never logs purchase tokens or auth tokens.
  */
@@ -422,11 +424,17 @@ class PremiumRepository(
             var premiumStatusFlag = false
             var premiumType = ""
             var expiryMs = 0L
-            var userDocLoaded = false
-            var privateDocLoaded = false
+            var userDocVerified = false
+            var privateDocVerified = false
+            var userDocFromCache = true
+            var privateDocFromCache = true
+            var userDocError = false
+            var privateDocError = false
 
             fun emitIfReady() {
-                if (!userDocLoaded && !privateDocLoaded) return
+                if (!userDocVerified && !privateDocVerified && !userDocError && !privateDocError) return
+                val hasError = userDocError || privateDocError
+                val combinedFromCache = userDocFromCache || privateDocFromCache
                 trySend(
                     PremiumEntitlementState(
                         userId = uid,
@@ -434,16 +442,19 @@ class PremiumRepository(
                         premiumStatusFlag = premiumStatusFlag,
                         premiumType = premiumType,
                         premiumExpiryDateMs = expiryMs,
-                        isLoaded = userDocLoaded && privateDocLoaded
+                        isLoaded = !hasError && userDocVerified && privateDocVerified,
+                        verificationError = hasError,
+                        isFromCache = combinedFromCache
                     )
                 )
             }
 
             val userReg = firestore.collection("users").document(uid)
-                .addSnapshotListener { snapshot, error ->
+                .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                     if (error != null) {
                         Log.w(TAG, "observePremium user listener error: ${error.message}")
-                        userDocLoaded = true
+                        userDocError = true
+                        userDocVerified = false
                         emitIfReady()
                         return@addSnapshotListener
                     }
@@ -451,22 +462,27 @@ class PremiumRepository(
                     isPremiumFlag = data?.get("isPremium") as? Boolean ?: false
                     premiumStatusFlag = data?.get("premiumStatus") as? Boolean ?: false
                     premiumType = data?.readString("premiumType").orEmpty()
-                    userDocLoaded = true
+                    userDocFromCache = snapshot?.metadata?.isFromCache ?: true
+                    userDocError = false
+                    userDocVerified = true
                     emitIfReady()
                 }
 
             val privateReg = firestore.collection("users").document(uid)
                 .collection("private").document("details")
-                .addSnapshotListener { snapshot, error ->
+                .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                     if (error != null) {
                         Log.w(TAG, "observePremium private listener error: ${error.message}")
-                        privateDocLoaded = true
+                        privateDocError = true
+                        privateDocVerified = false
                         emitIfReady()
                         return@addSnapshotListener
                     }
                     val data = snapshot?.data
                     expiryMs = data?.readEpochMillis("premiumExpiryDate") ?: 0L
-                    privateDocLoaded = true
+                    privateDocFromCache = snapshot?.metadata?.isFromCache ?: true
+                    privateDocError = false
+                    privateDocVerified = true
                     emitIfReady()
                 }
 
@@ -480,24 +496,34 @@ class PremiumRepository(
     suspend fun refreshPremiumEntitlement(uid: String): PremiumEntitlementState {
         if (uid.isBlank()) return PremiumEntitlementState()
         return try {
-            val userSnap = firestore.collection("users").document(uid).get().await()
+            val userSnap = firestore.collection("users").document(uid)
+                .get(Source.SERVER)
+                .await()
             val privateSnap = firestore.collection("users").document(uid)
                 .collection("private").document("details")
-                .get()
+                .get(Source.SERVER)
                 .await()
             val userData = userSnap.data
             val privateData = privateSnap.data
+            val fromCache = userSnap.metadata.isFromCache || privateSnap.metadata.isFromCache
             PremiumEntitlementState(
                 userId = uid,
                 isPremiumFlag = userData?.get("isPremium") as? Boolean ?: false,
                 premiumStatusFlag = userData?.get("premiumStatus") as? Boolean ?: false,
                 premiumType = userData?.readString("premiumType").orEmpty(),
                 premiumExpiryDateMs = privateData?.readEpochMillis("premiumExpiryDate") ?: 0L,
-                isLoaded = true
+                isLoaded = !fromCache,
+                verificationError = fromCache,
+                isFromCache = fromCache
             )
         } catch (e: Exception) {
             Log.w(TAG, "refreshPremiumEntitlement error: ${e.message}")
-            PremiumEntitlementState(userId = uid, isLoaded = true)
+            PremiumEntitlementState(
+                userId = uid,
+                isLoaded = false,
+                verificationError = true,
+                isFromCache = true
+            )
         }
     }
 }

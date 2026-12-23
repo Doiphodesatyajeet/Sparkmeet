@@ -22,8 +22,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -39,11 +39,16 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ui.theme.BrandMasterPurple
+import com.example.ui.theme.CardBackground
+import com.example.ui.theme.LuxuryDisplayFontFamily
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryGold
+import com.example.ui.theme.PrimaryText
+import com.example.ui.theme.SecondaryGold
 
 /**
- * Master Matang Connect app logo mark inside the official #5D20C3 brand badge.
- * Matches the Android launcher adaptive icon and Play Store icon artwork identically.
+ * Master SparkMeet app logo mark: interlocking Royal Gold hearts inside a deep matte black
+ * obsidian emblem bordered with brushed champagne gold.
  */
 @Composable
 fun SparkMeetLogoBadge(
@@ -51,47 +56,51 @@ fun SparkMeetLogoBadge(
     size: Dp = 44.dp,
     cornerRadius: Dp = (size * 0.28f),
     shape: Shape = RoundedCornerShape(cornerRadius),
-    contentDescription: String? = "Matang Connect Logo"
+    contentDescription: String? = "SparkMeet Logo"
 ) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(BrandMasterPurple)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(CardBackground, PrimaryBackground)
+                )
+            )
             .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                width = 1.25.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(SecondaryGold.copy(alpha = 0.85f), PrimaryGold.copy(alpha = 0.45f))
+                ),
                 shape = shape
             )
             .padding(size * 0.14f)
             .testTag("sparkmeet_logo_badge")
     ) {
         Image(
-            painter = painterResource(id = R.drawable.img_matang_connect_mark_white),
+            painter = painterResource(id = R.drawable.ic_sparkmeet_emblem),
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
-            colorFilter = ColorFilter.tint(Color.White),
             modifier = Modifier.fillMaxSize()
         )
     }
 }
 
 /**
- * Transparent-background Matang Connect logo mark variant that adapts cleanly to both Light Mode and Dark Mode.
+ * Transparent-background SparkMeet interlocking gold hearts mark for dark & elevated luxury surfaces.
  */
 @Composable
 fun SparkMeetTransparentLogo(
     modifier: Modifier = Modifier,
     size: Dp = 32.dp,
     tint: Color = MaterialTheme.colorScheme.primary,
-    contentDescription: String? = "Matang Connect"
+    contentDescription: String? = "SparkMeet"
 ) {
     Image(
-        painter = painterResource(id = R.drawable.img_matang_connect_mark_white),
+        painter = painterResource(id = R.drawable.ic_sparkmeet_emblem),
         contentDescription = contentDescription,
         contentScale = ContentScale.Fit,
-        colorFilter = ColorFilter.tint(tint),
         modifier = modifier
             .size(size)
             .testTag("sparkmeet_transparent_logo")
@@ -99,7 +108,7 @@ fun SparkMeetTransparentLogo(
 }
 
 /**
- * Full Matang Connect brand lockup combining the master logo badge and the "Matang Connect" wordmark.
+ * Full SparkMeet brand lockup combining the interlocking hearts emblem and editorial gold wordmark.
  */
 @Composable
 fun SparkMeetWordmark(
@@ -120,39 +129,33 @@ fun SparkMeetWordmark(
         }
         Spacer(modifier = Modifier.width(10.dp))
         Column(verticalArrangement = Arrangement.Center) {
-            val brandTitle = stringResource(R.string.app_name)
+            val brandTitle = stringResource(R.string.app_name).ifBlank { "SparkMeet" }
+            val sparkLen = if (brandTitle.startsWith("Spark", ignoreCase = true)) 5 else brandTitle.length
             Text(
                 text = buildAnnotatedString {
-                    if (brandTitle.equals("Matang Connect", ignoreCase = true)) {
+                    withStyle(
+                        SpanStyle(
+                            color = PrimaryText,
+                            fontFamily = LuxuryDisplayFontFamily,
+                            fontWeight = FontWeight.Bold
+                        )
+                    ) {
+                        append(brandTitle.substring(0, sparkLen))
+                    }
+                    if (sparkLen < brandTitle.length) {
                         withStyle(
                             SpanStyle(
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        ) {
-                            append("Matang")
-                        }
-                        withStyle(
-                            SpanStyle(
-                                color = MaterialTheme.colorScheme.onBackground,
+                                color = SecondaryGold,
+                                fontFamily = LuxuryDisplayFontFamily,
                                 fontWeight = FontWeight.Bold
                             )
                         ) {
-                            append(" Connect")
-                        }
-                    } else {
-                        withStyle(
-                            SpanStyle(
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        ) {
-                            append(brandTitle)
+                            append(brandTitle.substring(sparkLen))
                         }
                     }
                 },
                 fontSize = fontSize,
-                letterSpacing = (-0.4).sp,
+                letterSpacing = (-0.2).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -170,11 +173,11 @@ fun SparkMeetWordmark(
 }
 
 /**
- * Branded loading indicator featuring the master Matang Connect logo mark.
+ * Branded loading indicator featuring the master SparkMeet emblem.
  */
 @Composable
 fun SparkMeetBrandedLoadingView(
-    message: String = "Loading Matang Connect...",
+    message: String = "Loading SparkMeet...",
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -184,14 +187,15 @@ fun SparkMeetBrandedLoadingView(
     ) {
         Box(contentAlignment = Alignment.Center) {
             CircularProgressIndicator(
-                color = MaterialTheme.colorScheme.primary,
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(72.dp)
+                color = SecondaryGold,
+                trackColor = CardBackground,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(74.dp)
             )
             SparkMeetLogoBadge(
-                size = 48.dp,
+                size = 50.dp,
                 shape = CircleShape,
-                contentDescription = "Matang Connect loading"
+                contentDescription = "SparkMeet loading"
             )
         }
         if (message.isNotBlank()) {
@@ -207,7 +211,7 @@ fun SparkMeetBrandedLoadingView(
 }
 
 /**
- * Consistent dialog header using the unified Matang Connect brand emblem.
+ * Consistent dialog header using the unified SparkMeet brand emblem.
  */
 @Composable
 fun SparkMeetDialogTitle(
@@ -219,7 +223,7 @@ fun SparkMeetDialogTitle(
         modifier = modifier
     ) {
         SparkMeetLogoBadge(
-            size = 30.dp,
+            size = 32.dp,
             contentDescription = null
         )
         Spacer(modifier = Modifier.width(10.dp))

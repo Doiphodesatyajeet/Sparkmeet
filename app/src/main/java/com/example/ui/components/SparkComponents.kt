@@ -1,11 +1,22 @@
 package com.example.ui.components
 
-import android.text.format.DateUtils
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,22 +32,75 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import com.example.data.model.Post
+import com.example.data.model.PremiumAvatarFrame
 import com.example.data.model.UserProfile
+import com.example.data.model.resolveAvatarPlaceholder
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.ui.navigation.SparkRoutes
+import com.example.ui.theme.BorderColor
+import com.example.ui.theme.CardBackground
 import com.example.ui.theme.OnlineGreen
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryGold
+import com.example.ui.theme.PrimaryText
+import com.example.ui.theme.RomanticAccent
+import com.example.ui.theme.RoyalGoldColors
+import com.example.ui.theme.SecondaryBackground
+import com.example.ui.theme.SecondaryGold
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftGold
+
+@Composable
+fun SparkPremiumBadgeChip(
+    modifier: Modifier = Modifier,
+    label: String = "PREMIUM"
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = PrimaryBackground.copy(alpha = 0.88f),
+        border = BorderStroke(1.2.dp, SecondaryGold),
+        modifier = modifier.testTag("spark_premium_badge_chip")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.WorkspacePremium,
+                contentDescription = "Premium member badge",
+                tint = SecondaryGold,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = SoftGold
+            )
+        }
+    }
+}
 
 @Composable
 fun ProfileAvatar(
@@ -45,16 +109,52 @@ fun ProfileAvatar(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
     showOnlineBadge: Boolean = false,
-    isOnline: Boolean = false
+    isOnline: Boolean = false,
+    gender: String? = null,
+    premiumFrame: PremiumAvatarFrame = PremiumAvatarFrame.CLASSIC_GOLD,
+    isPremiumMember: Boolean = false
 ) {
+    val activeFrame = if (isPremiumMember) premiumFrame else PremiumAvatarFrame.CLASSIC_GOLD
+    val outerBorderWidth = when (activeFrame) {
+        PremiumAvatarFrame.CLASSIC_GOLD -> 1.2.dp
+        PremiumAvatarFrame.SOVEREIGN_HALO -> 2.5.dp
+        PremiumAvatarFrame.CROWN_CREST -> 3.dp
+        PremiumAvatarFrame.CHAMPAGNE_DOUBLE -> 2.5.dp
+    }
+    val outerBrush = when (activeFrame) {
+        PremiumAvatarFrame.CLASSIC_GOLD -> Brush.linearGradient(
+            colors = listOf(SecondaryGold.copy(alpha = 0.75f), BorderColor)
+        )
+        PremiumAvatarFrame.SOVEREIGN_HALO -> Brush.linearGradient(RoyalGoldColors)
+        PremiumAvatarFrame.CROWN_CREST -> Brush.sweepGradient(
+            colors = listOf(PrimaryGold, SoftGold, SecondaryGold, PrimaryGold)
+        )
+        PremiumAvatarFrame.CHAMPAGNE_DOUBLE -> Brush.linearGradient(
+            colors = listOf(SoftGold, SecondaryGold, PrimaryGold)
+        )
+    }
+
     Box(modifier = modifier.size(size)) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                .background(CardBackground)
+                .border(
+                    width = outerBorderWidth,
+                    brush = outerBrush,
+                    shape = CircleShape
+                )
+                .let { base ->
+                    if (activeFrame == PremiumAvatarFrame.CHAMPAGNE_DOUBLE || activeFrame == PremiumAvatarFrame.CROWN_CREST) {
+                        base
+                            .padding(3.dp)
+                            .border(1.dp, PrimaryBackground, CircleShape)
+                    } else {
+                        base
+                    }
+                }
         ) {
             if (!photoUrl.isNullOrBlank()) {
                 AsyncImage(
@@ -64,11 +164,12 @@ fun ProfileAvatar(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Icon(
-                    imageVector = Icons.Default.Person,
+                val fallbackRes = resolveAvatarPlaceholder(gender)
+                Image(
+                    painter = painterResource(id = fallbackRes),
                     contentDescription = contentDescription,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(size * 0.55f)
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }
@@ -79,7 +180,7 @@ fun ProfileAvatar(
                     .align(Alignment.BottomEnd)
                     .clip(CircleShape)
                     .background(OnlineGreen)
-                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .border(2.dp, SecondaryBackground, CircleShape)
             )
         }
     }
@@ -94,29 +195,65 @@ fun SparkPrimaryButton(
     isLoading: Boolean = false,
     icon: ImageVector? = null
 ) {
+    val shape = RoundedCornerShape(16.dp)
     Button(
         onClick = onClick,
         enabled = enabled && !isLoading,
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
+        contentPadding = PaddingValues(0.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary
+            containerColor = Color.Transparent,
+            contentColor = PrimaryBackground,
+            disabledContainerColor = CardBackground,
+            disabledContentColor = SecondaryText
         ),
-        modifier = modifier
-            .heightIn(min = 50.dp)
+        modifier = modifier.heightIn(min = 52.dp)
     ) {
-        if (isLoading) {
-            CircularProgressIndicator(
-                color = MaterialTheme.colorScheme.onPrimary,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(20.dp)
-            )
-        } else {
-            if (icon != null) {
-                Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(shape)
+                .background(
+                    if (enabled && !isLoading) {
+                        Brush.horizontalGradient(colors = listOf(PrimaryGold, SecondaryGold, SoftGold))
+                    } else {
+                        Brush.horizontalGradient(colors = listOf(CardBackground, CardBackground))
+                    }
+                )
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = PrimaryGold,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    if (icon != null) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (enabled) PrimaryBackground else SecondaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = if (enabled) PrimaryBackground else SecondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Text(text = text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
     }
 }
@@ -129,25 +266,22 @@ fun InterestChip(
 ) {
     val bg by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.primary
+            PrimaryGold.copy(alpha = 0.22f)
         } else {
-            MaterialTheme.colorScheme.surfaceVariant
+            CardBackground
         },
         label = "chip_bg"
     )
-    val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val borderColor = if (selected) SecondaryGold else BorderColor
+    val contentColor = if (selected) SoftGold else SecondaryText
 
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+        border = BorderStroke(1.dp, borderColor),
         modifier = if (onClick != null) {
             Modifier
-                .heightIn(min = 36.dp)
+                .heightIn(min = 38.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .clickable(onClick = onClick)
         } else {
@@ -158,221 +292,9 @@ fun InterestChip(
             text = label,
             color = contentColor,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
         )
-    }
-}
-
-@Composable
-fun PostCard(
-    post: Post,
-    isOwnPost: Boolean,
-    onAuthorClick: () -> Unit,
-    onLikeClick: () -> Unit,
-    onCommentClick: () -> Unit,
-    onImageClick: (String) -> Unit,
-    onDeleteClick: () -> Unit,
-    onReportClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("post_card_${post.postId}")
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onAuthorClick)
-                        .padding(vertical = 2.dp)
-                ) {
-                    ProfileAvatar(
-                        photoUrl = post.authorPhotoUrl,
-                        contentDescription = "${post.authorName} avatar",
-                        size = 44.dp
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = post.authorName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val timeText = remember(post.createdAt) {
-                            if (post.createdAt > 0L) {
-                                DateUtils.getRelativeTimeSpanString(
-                                    post.createdAt,
-                                    System.currentTimeMillis(),
-                                    DateUtils.MINUTE_IN_MILLIS
-                                ).toString()
-                            } else "Just now"
-                        }
-                        val sub = listOfNotNull(
-                            post.authorCity.takeIf { it.isNotBlank() },
-                            timeText
-                        ).joinToString(" • ")
-                        Text(
-                            text = sub,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Post options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        if (isOwnPost) {
-                            DropdownMenuItem(
-                                text = { Text("Delete post", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDeleteClick()
-                                }
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text("Report post") },
-                                leadingIcon = {
-                                    Icon(Icons.Outlined.Flag, contentDescription = null)
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onReportClick()
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (post.caption.isNotBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = post.caption,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            if (post.tags.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    post.tags.take(3).forEach { tag ->
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "#${tag.removePrefix("#")}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (post.imageUrl.isNotBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                AsyncImage(
-                    model = post.imageUrl,
-                    contentDescription = "Post photo by ${post.authorName}",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 300.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onImageClick(post.imageUrl) }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                TextButton(
-                    onClick = onLikeClick,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("like_post_${post.postId}")
-                ) {
-                    Icon(
-                        imageVector = if (post.isLikedByMe) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = "Like post",
-                        tint = if (post.isLikedByMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (post.likesCount > 0) "${post.likesCount} Likes" else "Like",
-                        color = if (post.isLikedByMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                TextButton(
-                    onClick = onCommentClick,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("comment_post_${post.postId}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ModeComment,
-                        contentDescription = "Comments",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (post.commentsCount > 0) "${post.commentsCount} Comments" else "Comment",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -384,138 +306,497 @@ fun DiscoverUserCard(
     hasIncomingRequest: Boolean,
     onCardClick: () -> Unit,
     onPrimaryAction: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overridePhotoUri: Uri? = null,
+    isLiked: Boolean = false,
+    onLikeToggle: (() -> Unit)? = null,
+    onSwipeLike: (() -> Unit)? = null,
+    onSuperLike: (() -> Unit)? = null,
+    onPassClick: (() -> Unit)? = null,
+    showConnectAction: Boolean = false,
+    enableSwipe: Boolean = false
 ) {
+    val showDatingDock = !showConnectAction && (onLikeToggle != null || onSuperLike != null || onPassClick != null)
+    val cardHeight = if (showDatingDock || showConnectAction) 492.dp else 446.dp
+    val density = LocalDensity.current
+    val swipeThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val offsetX = remember(user.userId) { Animatable(0f) }
+    var isSwipeCommitted by remember(user.userId) { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val latestPass by rememberUpdatedState(onPassClick)
+    val latestSwipeLike by rememberUpdatedState(onSwipeLike ?: onLikeToggle)
+    val latestIsLiked by rememberUpdatedState(isLiked)
+
+    // If a Pass action is rejected (e.g. daily swipe quota reached) and this card remains in the list,
+    // snap it smoothly back into view so the user isn't stuck looking at a blank slot.
+    LaunchedEffect(isSwipeCommitted) {
+        if (isSwipeCommitted) {
+            delay(360)
+            offsetX.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+            isSwipeCommitted = false
+        }
+    }
+
+    val swipeModifier = if (enableSwipe && (onPassClick != null || onLikeToggle != null || onSwipeLike != null)) {
+        Modifier
+            .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+            .graphicsLayer {
+                rotationZ = (offsetX.value / 34f).coerceIn(-10f, 10f)
+            }
+            .pointerInput(user.userId, enableSwipe) {
+                detectHorizontalDragGestures(
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!isSwipeCommitted) {
+                            change.consume()
+                            coroutineScope.launch {
+                                offsetX.snapTo((offsetX.value + dragAmount).coerceIn(-900f, 900f))
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        if (!isSwipeCommitted) {
+                            coroutineScope.launch {
+                                offsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        coroutineScope.launch {
+                            val currentOffset = offsetX.value
+                            when {
+                                !isSwipeCommitted && currentOffset <= -swipeThresholdPx && latestPass != null -> {
+                                    isSwipeCommitted = true
+                                    offsetX.animateTo(-1100f, animationSpec = tween(170))
+                                    latestPass?.invoke()
+                                }
+                                !isSwipeCommitted && currentOffset >= swipeThresholdPx && latestSwipeLike != null -> {
+                                    isSwipeCommitted = true
+                                    if (!latestIsLiked) {
+                                        latestSwipeLike?.invoke()
+                                    }
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                    isSwipeCommitted = false
+                                }
+                                else -> {
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+    } else {
+        Modifier
+    }
+
+    val isMemberPremium = user.isPremium || user.premiumStatus
     Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(26.dp),
+        colors = CardDefaults.cardColors(containerColor = SecondaryBackground),
+        border = BorderStroke(if (isMemberPremium) 1.5.dp else 1.dp, if (isMemberPremium) SecondaryGold.copy(alpha = 0.75f) else BorderColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
         modifier = modifier
+            .then(swipeModifier)
             .fillMaxWidth()
+            .height(cardHeight)
+            .clip(RoundedCornerShape(26.dp))
             .clickable(onClick = onCardClick)
             .testTag("discover_user_${user.userId}")
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ProfileAvatar(
-                    photoUrl = user.primaryPhotoUrl,
+        Box(modifier = Modifier.fillMaxSize()) {
+            val photoModel: Any? = overridePhotoUri ?: user.primaryPhotoUrl.takeIf { it.isNotBlank() }
+            if (photoModel != null) {
+                AsyncImage(
+                    model = photoModel,
                     contentDescription = user.displayName,
-                    size = 56.dp,
-                    showOnlineBadge = isConnected,
-                    isOnline = isConnected && user.isOnline
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = user.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+            } else {
+                val fallbackRes = resolveAvatarPlaceholder(user.gender)
+                Image(
+                    painter = painterResource(id = fallbackRes),
+                    contentDescription = user.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Deep editorial matte vignette from mid-card to bottom
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.25f),
+                                Color.Transparent,
+                                Color(0xCC080808),
+                                PrimaryBackground.copy(alpha = 0.96f)
+                            )
                         )
-                        if (user.isVerified) {
-                            Spacer(modifier = Modifier.width(6.dp))
+                    )
+            )
+
+            // Swipe feedback stamp (LIKE right / PASS left)
+            if (enableSwipe && abs(offsetX.value) > 24f) {
+                val isSwipingRight = offsetX.value > 0f
+                val badgeAlpha = (abs(offsetX.value) / swipeThresholdPx).coerceIn(0.25f, 1f)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = PrimaryBackground.copy(alpha = 0.85f * badgeAlpha),
+                    border = BorderStroke(
+                        2.dp,
+                        if (isSwipingRight) SecondaryGold.copy(alpha = badgeAlpha) else BorderColor.copy(alpha = badgeAlpha)
+                    ),
+                    modifier = Modifier
+                        .align(if (isSwipingRight) Alignment.TopStart else Alignment.TopEnd)
+                        .padding(top = 64.dp, start = 20.dp, end = 20.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSwipingRight) Icons.Filled.Favorite else Icons.Default.Close,
+                            contentDescription = null,
+                            tint = if (isSwipingRight) Color(0xFFFF6B8B) else SecondaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isSwipingRight) "LIKE" else "PASS",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (isSwipingRight) SecondaryGold else PrimaryText
+                        )
+                    }
+                }
+            }
+
+            // Top status row (verified / online badge)
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                if (user.displayLocation.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = PrimaryBackground.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, BorderColor)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.Verified,
-                                contentDescription = "Verified member",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Outlined.LocationOn,
+                                contentDescription = null,
+                                tint = SecondaryGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = user.displayLocation,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PrimaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isMemberPremium) {
+                        SparkPremiumBadgeChip(label = "VIP")
+                    }
+                    if (user.isVerified) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = PrimaryBackground.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, PrimaryGold.copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Verified,
+                                    contentDescription = "Verified member",
+                                    tint = SecondaryGold,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Verified",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SecondaryGold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(20.dp)
+                    .fillMaxWidth()
+            ) {
+                val cardHeadline = user.effectiveAge?.let { age ->
+                    "${user.displayName}, $age"
+                } ?: user.displayName
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = listOfNotNull(
-                            user.displayHandle,
-                            user.displayLocation.takeIf { it.isNotBlank() }
-                        ).joinToString(" • "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = cardHeadline,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = PrimaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (user.isVerified) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Default.Verified,
+                            contentDescription = null,
+                            tint = SecondaryGold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                val subtitleParts = listOfNotNull(
+                    user.displayHandle.takeIf { showConnectAction && user.username.isNotBlank() },
+                    user.gender.takeIf { it.isNotBlank() },
+                    user.occupation.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+                if (subtitleParts.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = subtitleParts,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SecondaryGold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
 
-            if (user.effectiveBio.isNotBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = user.effectiveBio,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                if (user.effectiveBio.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = user.effectiveBio,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SecondaryText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-            if (user.allInterests.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    user.allInterests.take(3).forEach { tag ->
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                text = tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                if (user.allInterests.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        user.allInterests.take(3).forEach { tag ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = PrimaryBackground.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, PrimaryGold.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SoftGold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(14.dp))
+                if (showDatingDock) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (onPassClick != null) {
+                            OutlinedIconButton(
+                                onClick = {
+                                    if (!isSwipeCommitted) {
+                                        isSwipeCommitted = true
+                                        onPassClick()
+                                    }
+                                },
+                                border = BorderStroke(1.dp, BorderColor),
+                                colors = IconButtonDefaults.outlinedIconButtonColors(
+                                    containerColor = CardBackground.copy(alpha = 0.92f),
+                                    contentColor = SecondaryText
+                                ),
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .testTag("discover_pass_${user.userId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Pass ${user.displayName}",
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
 
-            val buttonText = when {
-                isConnected -> "Message Friend"
-                hasIncomingRequest -> "Accept Request"
-                isRequestSent -> "Request Sent"
-                else -> "Add Friend"
-            }
+                        if (onLikeToggle != null) {
+                            OutlinedIconButton(
+                                onClick = onLikeToggle,
+                                border = BorderStroke(1.5.dp, if (isLiked) RomanticAccent else PrimaryGold.copy(alpha = 0.7f)),
+                                colors = IconButtonDefaults.outlinedIconButtonColors(
+                                    containerColor = if (isLiked) RomanticAccent.copy(alpha = 0.25f) else CardBackground.copy(alpha = 0.92f),
+                                    contentColor = if (isLiked) Color(0xFFFF6B8B) else SecondaryGold
+                                ),
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .testTag("discover_like_${user.userId}")
+                            ) {
+                                Icon(
+                                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = if (isLiked) "Unlike ${user.displayName}" else "Like ${user.displayName}",
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
 
-            if (isRequestSent) {
-                OutlinedButton(
-                    onClick = onPrimaryAction,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(buttonText, fontWeight = FontWeight.SemiBold)
+                        if (onSuperLike != null) {
+                            OutlinedIconButton(
+                                onClick = onSuperLike,
+                                border = BorderStroke(1.5.dp, SecondaryGold),
+                                colors = IconButtonDefaults.outlinedIconButtonColors(
+                                    containerColor = PrimaryGold.copy(alpha = 0.22f),
+                                    contentColor = SoftGold
+                                ),
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .testTag("discover_super_like_${user.userId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = "Super Like ${user.displayName}",
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+                } else if (showConnectAction) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    val buttonText = when {
+                        isConnected -> "Message"
+                        hasIncomingRequest -> "Accept"
+                        isRequestSent -> "Requested"
+                        else -> "Connect"
+                    }
+                    Button(
+                        onClick = onPrimaryAction,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isRequestSent && !isConnected && !hasIncomingRequest) CardBackground else PrimaryGold,
+                            contentColor = if (isRequestSent && !isConnected && !hasIncomingRequest) SecondaryGold else PrimaryBackground
+                        ),
+                        border = if (isRequestSent && !isConnected && !hasIncomingRequest) {
+                            BorderStroke(1.dp, PrimaryGold)
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("search_connect_${user.userId}")
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isConnected -> Icons.AutoMirrored.Filled.Chat
+                                hasIncomingRequest -> Icons.Default.Check
+                                isRequestSent -> Icons.Default.Schedule
+                                else -> Icons.Default.PersonAdd
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(buttonText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
                 }
-            } else {
-                Button(
-                    onClick = onPrimaryAction,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isConnected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) {
-                    Icon(
-                        imageVector = when {
-                            isConnected -> Icons.AutoMirrored.Filled.Chat
-                            hasIncomingRequest -> Icons.Default.Check
-                            else -> Icons.Default.PersonAdd
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(buttonText, fontWeight = FontWeight.SemiBold)
-                }
             }
+        }
+    }
+}
+
+@Composable
+fun SparkProfileCardSkeleton(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "skeleton_shimmer")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeleton_alpha"
+    )
+    Card(
+        shape = RoundedCornerShape(26.dp),
+        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        border = BorderStroke(1.dp, BorderColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(446.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CardBackground.copy(alpha = alpha)),
+            contentAlignment = Alignment.Center
+        ) {
+            SparkMeetBrandedLoadingView(message = "Curating profiles...")
         }
     }
 }
@@ -539,33 +820,38 @@ fun EmptyStateView(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(72.dp)
+                .size(76.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
+                .background(CardBackground)
+                .border(
+                    width = 1.25.dp,
+                    brush = Brush.linearGradient(colors = listOf(SecondaryGold, BorderColor)),
+                    shape = CircleShape
+                )
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = SecondaryGold,
                 modifier = Modifier.size(34.dp)
             )
         }
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(18.dp))
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = PrimaryText,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = SecondaryText,
             textAlign = TextAlign.Center
         )
         if (!actionLabel.isNullOrBlank() && onAction != null) {
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             SparkPrimaryButton(text = actionLabel, onClick = onAction)
         }
     }
@@ -583,7 +869,7 @@ fun FullScreenImageDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
+                .background(PrimaryBackground.copy(alpha = 0.96f))
                 .clickable(onClick = onDismiss)
         ) {
             AsyncImage(
@@ -605,7 +891,7 @@ fun FullScreenImageDialog(
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "Close photo",
-                    tint = Color.White
+                    tint = PrimaryText
                 )
             }
         }
@@ -629,6 +915,7 @@ fun ReportContentDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = SecondaryBackground,
         title = { SparkMeetDialogTitle(title = title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -646,7 +933,7 @@ fun ReportContentDialog(
                             onClick = { selectedReason = reason }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(reason, style = MaterialTheme.typography.bodyMedium)
+                        Text(reason, style = MaterialTheme.typography.bodyMedium, color = PrimaryText)
                     }
                 }
                 OutlinedTextField(
@@ -654,13 +941,14 @@ fun ReportContentDialog(
                     onValueChange = { details = it },
                     label = { Text("Additional details (optional)") },
                     maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
             Button(onClick = { onSubmit(selectedReason, details) }) {
-                Text("Submit Report")
+                Text("Submit Report", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -678,55 +966,70 @@ fun SparkBottomBar(
     unreadMessagesCount: Int,
     onNavigateTab: (String) -> Unit
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp
-    ) {
-        val items = listOf(
-            Triple(SparkRoutes.HOME, "Home", Pair(Icons.Filled.Home, Icons.Outlined.Home)),
-            Triple(SparkRoutes.DISCOVER, "Discover", Pair(Icons.Filled.Explore, Icons.Outlined.Explore)),
-            Triple(SparkRoutes.CONNECTIONS, "Friends", Pair(Icons.Filled.People, Icons.Outlined.People)),
-            Triple(SparkRoutes.MESSAGES, "Messages", Pair(Icons.AutoMirrored.Filled.Chat, Icons.AutoMirrored.Outlined.Chat)),
-            Triple(SparkRoutes.PROFILE, "Profile", Pair(Icons.Filled.Person, Icons.Outlined.Person))
-        )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = BorderColor, thickness = 1.dp)
+        NavigationBar(
+            containerColor = SecondaryBackground,
+            tonalElevation = 0.dp
+        ) {
+            val items = listOf(
+                Triple(SparkRoutes.DISCOVER, "Discover", Pair(Icons.Filled.Explore, Icons.Outlined.Explore)),
+                Triple(SparkRoutes.CONNECTIONS, "Matches", Pair(Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder)),
+                Triple(SparkRoutes.MESSAGES, "Messages", Pair(Icons.AutoMirrored.Filled.Chat, Icons.AutoMirrored.Outlined.Chat)),
+                Triple(SparkRoutes.PROFILE, "Profile", Pair(Icons.Filled.Person, Icons.Outlined.Person))
+            )
 
-        items.forEach { (route, label, icons) ->
-            val selected = currentRoute == route
-            val badgeCount = when (route) {
-                SparkRoutes.CONNECTIONS -> pendingRequestsCount
-                SparkRoutes.MESSAGES -> unreadMessagesCount
-                else -> 0
-            }
+            items.forEach { (route, label, icons) ->
+                val selected = currentRoute == route
+                val badgeCount = when (route) {
+                    SparkRoutes.CONNECTIONS -> pendingRequestsCount
+                    SparkRoutes.MESSAGES -> unreadMessagesCount
+                    else -> 0
+                }
 
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onNavigateTab(route) },
-                icon = {
-                    BadgedBox(
-                        badge = {
-                            if (badgeCount > 0) {
-                                Badge {
-                                    Text(if (badgeCount > 99) "99+" else badgeCount.toString())
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onNavigateTab(route) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = SecondaryGold,
+                        selectedTextColor = SecondaryGold,
+                        indicatorColor = PrimaryGold.copy(alpha = 0.18f),
+                        unselectedIconColor = SecondaryText,
+                        unselectedTextColor = SecondaryText
+                    ),
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (badgeCount > 0) {
+                                    Badge(
+                                        containerColor = PrimaryGold,
+                                        contentColor = PrimaryBackground
+                                    ) {
+                                        Text(
+                                            text = if (badgeCount > 99) "99+" else badgeCount.toString(),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
+                        ) {
+                            Icon(
+                                imageVector = if (selected) icons.first else icons.second,
+                                contentDescription = label
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = if (selected) icons.first else icons.second,
-                            contentDescription = label
+                    },
+                    label = {
+                        Text(
+                            text = label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                         )
-                    }
-                },
-                label = {
-                    Text(
-                        text = label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                modifier = Modifier.testTag("nav_tab_$route")
-            )
+                    },
+                    modifier = Modifier.testTag("nav_tab_$route")
+                )
+            }
         }
     }
 }

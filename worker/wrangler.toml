@@ -18,6 +18,8 @@ bindings = [
 tag = "v1"
 new_classes = ["RateLimiterDO"]
 
-# Required Cloudflare Worker Secrets (set via `wrangler secret put`, never commit values):
+# Required Cloudflare Worker Secrets / Non-secret Config (set via `wrangler secret put` or Dashboard, never commit values):
 # - GCP_CLIENT_EMAIL
 # - GCP_PRIVATE_KEY
+# - PUBSUB_AUDIENCE (e.g. "https://sparkmeet.doiphodesatyajeet1.workers.dev/api/v1/googlePlayRtdnWebhook")
+# - PUBSUB_PUSH_SERVICE_ACCOUNT_EMAIL (Google Cloud Pub/Sub OIDC push service account email)

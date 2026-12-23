@@ -59,7 +59,7 @@ object SparkNotificationHelper {
                 "App Updates",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Notifications for Matang Connect updates"
+                description = "Notifications for SparkMeet updates"
                 setShowBadge(true)
             }
 
@@ -121,15 +121,15 @@ object SparkNotificationHelper {
 
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val publicVersion = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_matang_connect_notification)
-            .setColor(0xFF5D20C3.toInt())
+            .setSmallIcon(R.drawable.ic_sparkmeet_notification)
+            .setColor(0xFFC99A3B.toInt())
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(if (targetScreen == "chat") "New message" else "New notification")
             .build()
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_matang_connect_notification)
-            .setColor(0xFF5D20C3.toInt())
+            .setSmallIcon(R.drawable.ic_sparkmeet_notification)
+            .setColor(0xFFC99A3B.toInt())
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)

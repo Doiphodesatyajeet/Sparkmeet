@@ -11,9 +11,11 @@ import {
   sendFcmNotification,
 } from "./firestore.js";
 import { enforceDistributedRateLimit } from "./rateLimiter.js";
-import { hasActivePremiumEntitlement } from "./premiumEntitlement.js";
-
-const FREE_DAILY_MESSAGE_LIMIT = 20;
+import {
+  FREE_DAILY_MESSAGE_LIMIT,
+  computeEffectiveUsage,
+  resolveVerifiedPremiumState,
+} from "./entitlement.js";
 
 function canonicalPairId(uidA, uidB) {
   return uidA < uidB ? `${uidA}_${uidB}` : `${uidB}_${uidA}`;
@@ -38,7 +40,6 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   const type = typeof body?.type === "string" ? body.type.trim().toUpperCase() : "TEXT";
   const mediaUrl = typeof body?.mediaUrl === "string" ? body.mediaUrl.trim() : "";
-  const voiceDurationSec = typeof body?.voiceDurationSec === "number" ? body.voiceDurationSec : 0;
 
   if (!targetUserId || targetUserId === callerUid) {
     throw new Error("Invalid target user ID.");
@@ -46,8 +47,8 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
 
   await enforceDistributedRateLimit(env, "chat", callerUid, 30, 60000);
 
-  if (!["TEXT", "IMAGE", "VOICE"].includes(type)) {
-    throw new Error(`Invalid message type '${type}'.`);
+  if (!["TEXT", "IMAGE"].includes(type)) {
+    throw new Error(`Invalid message type '${type}'. Only TEXT and IMAGE are supported.`);
   }
 
   if (type === "TEXT" && !text) {
@@ -56,19 +57,6 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
 
   if (type === "IMAGE" && !mediaUrl) {
     throw new Error("Media URL is required for image messages.");
-  }
-
-  if (type === "VOICE") {
-    if (typeof voiceDurationSec !== "number" || !Number.isFinite(voiceDurationSec) || voiceDurationSec <= 0 || voiceDurationSec > 120) {
-      throw new Error("Voice message duration must be a finite number between 1 and 120 seconds.");
-    }
-    if (!mediaUrl) {
-      throw new Error("Media URL is required for voice messages.");
-    }
-  } else {
-    if (voiceDurationSec !== 0 && (typeof voiceDurationSec !== "number" || !Number.isFinite(voiceDurationSec) || voiceDurationSec < 0 || voiceDurationSec > 120)) {
-      throw new Error("Invalid voice duration.");
-    }
   }
 
   if (!text && !mediaUrl) {
@@ -116,29 +104,67 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
     throw new Error("Cannot message without an active match or connection.");
   }
 
-  // 5. Message quota check
-  const callerUsageDoc = await getDocument(env, `users/${callerUid}/usage/current`, tx);
-  const usageData = callerUsageDoc?.data || {};
-
+  // 5. Verified active Premium & atomic message quota check
   const now = Date.now();
-  const lastResetTs = usageData.lastResetTimestamp || 0;
-  const isDifferentDay = Math.floor(now / 86400000) !== Math.floor(lastResetTs / 86400000);
+  const entitlement = await resolveVerifiedPremiumState(env, callerUid, callerData, tx, now);
+  const callerUsageDoc = await getDocument(env, `users/${callerUid}/usage/current`, tx);
+  const effectiveUsage = computeEffectiveUsage(callerUsageDoc?.data || {}, now);
 
-  let dailyMessages = isDifferentDay ? 0 : (usageData.dailyMessagesSentCount || 0);
-  let bonusMessages = usageData.bonusMessagesCount || 0;
-  const isPremium = await hasActivePremiumEntitlement(env, callerUid, callerData, tx, now);
+  let dailyMessages = effectiveUsage.dailyMessagesSentCount;
+  let bonusMessages = effectiveUsage.bonusMessagesCount;
 
-  if (!isPremium) {
+  if (!entitlement.isPremium) {
     if (bonusMessages > 0) {
       bonusMessages -= 1;
     } else if (dailyMessages < FREE_DAILY_MESSAGE_LIMIT) {
       dailyMessages += 1;
     } else {
-      throw new Error("Daily message limit reached. Upgrade to Premium or watch a rewarded video.");
+      const quotaErr = new Error("Daily message limit reached. Upgrade to Premium or watch a rewarded video.");
+      quotaErr.statusCode = 400;
+      quotaErr.code = "CHAT_QUOTA_EXCEEDED";
+      quotaErr.details = {
+        quotaType: "MESSAGES",
+        dailyLimit: FREE_DAILY_MESSAGE_LIMIT,
+        dailyUsed: dailyMessages,
+        bonusRemaining: bonusMessages,
+        remainingMessages: 0,
+      };
+      throw quotaErr;
     }
   }
 
+  const remainingMessages = entitlement.isPremium
+    ? -1
+    : Math.max(0, FREE_DAILY_MESSAGE_LIMIT - dailyMessages) + bonusMessages;
+
+  // Read existing conversation to preserve/increment unreadCounts accurately
+  const existingConvDoc = await getDocument(env, `conversations/${convId}`, tx);
+  const existingConvData = existingConvDoc?.data || {};
+  const existingUnread =
+    existingConvData.unreadCounts && typeof existingConvData.unreadCounts === "object"
+      ? existingConvData.unreadCounts
+      : {};
+  const sortedParticipants =
+    callerUid < targetUserId ? [callerUid, targetUserId] : [targetUserId, callerUid];
+  const updatedUnreadCounts = {
+    ...existingUnread,
+    [callerUid]: typeof existingUnread[callerUid] === "number" ? existingUnread[callerUid] : 0,
+    [targetUserId]:
+      (typeof existingUnread[targetUserId] === "number" ? existingUnread[targetUserId] : 0) + 1,
+  };
+
   const messageId = `msg_${now}_${Math.random().toString(36).slice(2, 9)}`;
+  const notifId = `msgnotif_${now}_${Math.random().toString(36).slice(2, 9)}`;
+  const displaySnippet = type === "IMAGE" ? "Sent a photo" : text;
+  const senderDisplayName =
+    (typeof callerData.name === "string" && callerData.name.trim()) ||
+    (typeof callerData.firstName === "string" && callerData.firstName.trim()) ||
+    (typeof callerData.username === "string" && callerData.username.trim()) ||
+    "Someone";
+  const senderPhotoUrl =
+    (typeof callerData.photoUrl === "string" && callerData.photoUrl.trim()) ||
+    (typeof callerData.profileImage === "string" && callerData.profileImage.trim()) ||
+    "";
 
   const messageDoc = {
     messageId,
@@ -151,39 +177,65 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
     text,
     messageText: text,
     type,
-    mediaUrl: mediaUrl || null,
-    voiceDurationSec: voiceDurationSec || 0,
+    mediaUrl: mediaUrl || "",
     status: "SENT",
-    isDelivered: false,
+    isDelivered: true,
     isRead: false,
     seen: false,
     isSeen: false,
+    isUnsent: false,
+    deletedForUsers: [],
     serverVerified: true,
     createdAt: now,
     timestamp: now,
   };
 
-  const displaySnippet = type === "IMAGE" ? "📷 Shared a photo" : type === "VOICE" ? "🎙️ Voice note" : text;
+  const conversationWrite = {
+    conversationId: convId,
+    participantIds: sortedParticipants,
+    participants: sortedParticipants,
+    user1Id: sortedParticipants[0],
+    user2Id: sortedParticipants[1],
+    lastMessage: displaySnippet,
+    lastMessageText: displaySnippet,
+    lastMessageTime: now,
+    lastMessageTimestamp: now,
+    lastSenderId: callerUid,
+    unreadCounts: updatedUnreadCounts,
+    updatedAt: now,
+  };
+  if (!existingConvData.createdAt) {
+    conversationWrite.createdAt = now;
+  }
+
+  const notificationDoc = {
+    notificationId: notifId,
+    userId: targetUserId,
+    actorId: callerUid,
+    actorName: senderDisplayName,
+    actorPhotoUrl: senderPhotoUrl,
+    type: "MESSAGE",
+    title: "New message",
+    body: `${senderDisplayName}: ${displaySnippet.slice(0, 80)}`,
+    targetId: callerUid,
+    isRead: false,
+    createdAt: now,
+  };
 
   const writes = [
     // Update usage
     buildSetWrite(env, `users/${callerUid}/usage/current`, {
       dailyMessagesSentCount: dailyMessages,
       bonusMessagesCount: bonusMessages,
-      lastResetTimestamp: isDifferentDay ? now : lastResetTs,
+      lastResetTimestamp: effectiveUsage.lastResetTimestamp,
       updatedAt: now,
     }, true),
     // Create message in subcollection
     buildSetWrite(env, `conversations/${convId}/messages/${messageId}`, messageDoc),
     // Update conversation summary
-    buildSetWrite(env, `conversations/${convId}`, {
-      conversationId: convId,
-      participantIds: [callerUid, targetUserId],
-      lastMessageText: displaySnippet,
-      lastMessageTimestamp: now,
-      lastSenderId: callerUid,
-      updatedAt: now,
-    }, true),
+    buildSetWrite(env, `conversations/${convId}`, conversationWrite, true),
+    // Create persistent in-app notification document matching Firestore rules allowlist
+    buildSetWrite(env, `notifications/${targetUserId}/items/${notifId}`, notificationDoc),
   ];
 
   await commitWrites(env, writes, tx);
@@ -193,10 +245,10 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
   if (targetFcmToken) {
     sendFcmNotification(env, {
       token: targetFcmToken,
-      title: callerData.name || "New Message",
+      title: senderDisplayName,
       body: displaySnippet,
       data: {
-        type: "CHAT_MESSAGE",
+        type: "MESSAGE",
         conversationId: convId,
         senderId: callerUid,
       },
@@ -207,7 +259,10 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
     success: true,
     messageId,
     conversationId: convId,
+    isPremium: entitlement.isPremium,
+    dailyMessagesLimit: FREE_DAILY_MESSAGE_LIMIT,
     dailyMessagesSentCount: dailyMessages,
     bonusMessagesCount: bonusMessages,
+    remainingMessages,
   };
 }

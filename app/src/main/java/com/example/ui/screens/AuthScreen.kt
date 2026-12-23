@@ -181,6 +181,14 @@ fun AuthScreen(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.radialGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            MaterialTheme.colorScheme.background
+                        )
+                    )
+                )
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -194,11 +202,12 @@ fun AuthScreen(
                     .padding(24.dp)
             ) {
                 SparkMeetLogoBadge(
-                    size = 92.dp,
-                    contentDescription = "Matang Connect Logo"
+                    size = 98.dp,
+                    cornerRadius = 26.dp,
+                    contentDescription = "SparkMeet Logo"
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(26.dp))
 
                 Text(
                     text = "Welcome to ${stringResource(R.string.app_name)}",
@@ -207,22 +216,22 @@ fun AuthScreen(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Meet friends nearby and around the world, share posts, and chat in real time.",
+                    text = "Genuine connections, refined matches, and private real-time conversations.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(34.dp))
 
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -234,8 +243,8 @@ fun AuthScreen(
                             enabled = !busy,
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -244,7 +253,7 @@ fun AuthScreen(
                         ) {
                             if (busy) {
                                 CircularProgressIndicator(
-                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    color = MaterialTheme.colorScheme.onSecondary,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(22.dp)
                                 )
@@ -258,7 +267,7 @@ fun AuthScreen(
                                 Text(
                                     text = "Continue with Google",
                                     fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
@@ -277,7 +286,7 @@ fun AuthScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Safe Google sign-in • No spam",
+                                text = "Verified Google sign-in • Private & secure",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -285,7 +294,7 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

@@ -8,6 +8,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.PremiumAvatarFrame
+import com.example.data.model.PremiumProfileDecoration
+import com.example.data.model.PremiumThemeStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -32,6 +35,9 @@ class ThemePreferenceManager(private val context: Context) {
         val ONBOARDING_SEEN = booleanPreferencesKey("onboarding_seen")
         val SPOTLIGHT_UNTIL_MS = longPreferencesKey("spotlight_until_ms")
         val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
+        val PREMIUM_THEME_STYLE = stringPreferencesKey("premium_theme_style")
+        val PREMIUM_AVATAR_FRAME = stringPreferencesKey("premium_avatar_frame")
+        val PREMIUM_PROFILE_DECORATION = stringPreferencesKey("premium_profile_decoration")
     }
 
     val themeMode: Flow<ThemeMode> = context.sparkPrefsDataStore.data.map { prefs ->
@@ -52,6 +58,18 @@ class ThemePreferenceManager(private val context: Context) {
 
     val notificationPermissionPrompted: Flow<Boolean> = context.sparkPrefsDataStore.data.map { prefs ->
         prefs[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false
+    }
+
+    val premiumThemeStyle: Flow<PremiumThemeStyle> = context.sparkPrefsDataStore.data.map { prefs ->
+        PremiumThemeStyle.fromString(prefs[Keys.PREMIUM_THEME_STYLE])
+    }
+
+    val premiumAvatarFrame: Flow<PremiumAvatarFrame> = context.sparkPrefsDataStore.data.map { prefs ->
+        PremiumAvatarFrame.fromString(prefs[Keys.PREMIUM_AVATAR_FRAME])
+    }
+
+    val premiumProfileDecoration: Flow<PremiumProfileDecoration> = context.sparkPrefsDataStore.data.map { prefs ->
+        PremiumProfileDecoration.fromString(prefs[Keys.PREMIUM_PROFILE_DECORATION])
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -82,6 +100,24 @@ class ThemePreferenceManager(private val context: Context) {
     suspend fun setNotificationPermissionPrompted(prompted: Boolean) {
         context.sparkPrefsDataStore.edit { prefs ->
             prefs[Keys.NOTIFICATION_PERMISSION_PROMPTED] = prompted
+        }
+    }
+
+    suspend fun setPremiumThemeStyle(style: PremiumThemeStyle) {
+        context.sparkPrefsDataStore.edit { prefs ->
+            prefs[Keys.PREMIUM_THEME_STYLE] = style.name
+        }
+    }
+
+    suspend fun setPremiumAvatarFrame(frame: PremiumAvatarFrame) {
+        context.sparkPrefsDataStore.edit { prefs ->
+            prefs[Keys.PREMIUM_AVATAR_FRAME] = frame.name
+        }
+    }
+
+    suspend fun setPremiumProfileDecoration(decoration: PremiumProfileDecoration) {
+        context.sparkPrefsDataStore.edit { prefs ->
+            prefs[Keys.PREMIUM_PROFILE_DECORATION] = decoration.name
         }
     }
 }

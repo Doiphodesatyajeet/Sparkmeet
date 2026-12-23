@@ -2,42 +2,61 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Brand Purple + White Palette
-val BrandMasterPurple = Color(0xFF5D20C3)
-val BrandPurple = Color(0xFF6D28D9)
-val BrandPurpleDeep = Color(0xFF5B21B6)
-val BrandPurpleBright = Color(0xFF8B5CF6)
-val BrandPurpleSoft = Color(0xFFA78BFA)
-val BrandVioletAccent = Color(0xFF9333EA)
+// SparkMeet Luxury Black & Royal Gold Palette
+val PrimaryBackground = Color(0xFF080808) // Deep Matte Black
+val SecondaryBackground = Color(0xFF111111) // Rich Black
+val CardBackground = Color(0xFF191919) // Charcoal Black
+val ElevatedSurface = Color(0xFF222222)
 
-// Legacy / Shared Accent Aliases preserved for compatibility
-val SparkPurple = BrandPurple
-val SparkPurpleLight = BrandPurpleSoft
-val SparkPink = BrandVioletAccent
-val SparkRose = BrandPurpleBright
-val SparkAmber = Color(0xFFF59E0B)
+val PrimaryGold = Color(0xFFC99A3B) // Royal Gold
+val SecondaryGold = Color(0xFFE5BD68) // Champagne Gold
+val SoftGold = Color(0xFFF2D58A)
 
-// Light Theme Surfaces & Text (Pure White + Crisp Lavender Tint)
-val LightBackground = Color(0xFFFAF8FF)
-val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFF3EEFF)
-val LightSurfaceContainer = Color(0xFFF7F4FF)
-val LightOutline = Color(0xFFE3D8F6)
-val TextPrimaryLight = Color(0xFF1A1229)
-val TextSecondaryLight = Color(0xFF5E5373)
+val PrimaryText = Color(0xFFF7F2E8) // Warm White
+val SecondaryText = Color(0xFFB8B0A3)
+val MutedText = Color(0xFF81796D)
+val BorderColor = Color(0xFF393126)
+val RomanticAccent = Color(0xFF8D2844) // Deep Burgundy
 
-// Dark Theme Surfaces & Text (Deep Plum Charcoal)
-val DarkBackground = Color(0xFF0F0B18)
-val DarkSurface = Color(0xFF181226)
-val DarkSurfaceVariant = Color(0xFF241B38)
-val DarkSurfaceContainer = Color(0xFF1F1730)
-val DarkOutline = Color(0xFF34274E)
-val TextPrimaryDark = Color(0xFFF7F4FF)
-val TextSecondaryDark = Color(0xFFB7ADD0)
-
-// Semantic Status Colors
-val OnlineGreen = Color(0xFF10B981)
-val LikeGreen = OnlineGreen
-val PassRed = Color(0xFFEF4444)
+// Semantic Colors
+val SuccessGreen = Color(0xFF10B981)
 val ErrorRed = Color(0xFFDC2626)
-val WarningAmber = Color(0xFFF59E0B)
+val WarningGold = Color(0xFFC99A3B)
+
+// Luxury Brush Helpers
+val RoyalGoldColors = listOf(Color(0xFFC99A3B), Color(0xFFE5BD68), Color(0xFFF2D58A))
+val DarkObsidianColors = listOf(Color(0xFF1E1A14), Color(0xFF141414), Color(0xFF0A0A0A))
+
+// Aliases for compatibility
+val BrandMasterPurple = PrimaryGold
+val BrandPurple = PrimaryGold
+val BrandPurpleDeep = SecondaryGold
+val BrandPurpleBright = SecondaryGold
+val BrandPurpleSoft = SoftGold
+val BrandVioletAccent = RomanticAccent
+val SparkPurple = PrimaryGold
+val SparkPurpleLight = SecondaryGold
+val SparkPink = RomanticAccent
+val SparkRose = SecondaryGold
+val SparkAmber = PrimaryGold
+
+// Legacy Light/Dark Aliases mapped to Luxury Gold System
+val LightBackground = PrimaryBackground
+val LightSurface = SecondaryBackground
+val LightSurfaceVariant = CardBackground
+val LightSurfaceContainer = ElevatedSurface
+val LightOutline = BorderColor
+val TextPrimaryLight = PrimaryText
+val TextSecondaryLight = SecondaryText
+
+val DarkBackground = PrimaryBackground
+val DarkSurface = SecondaryBackground
+val DarkSurfaceVariant = CardBackground
+val DarkSurfaceContainer = ElevatedSurface
+val DarkOutline = BorderColor
+val TextPrimaryDark = PrimaryText
+val TextSecondaryDark = SecondaryText
+
+val OnlineGreen = SuccessGreen
+val LikeGreen = SuccessGreen
+val PassRed = ErrorRed

@@ -12,7 +12,7 @@ import com.example.data.model.UserProfile
 
 @Database(
     entities = [UserProfile::class, Post::class, ChatMessage::class],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 @TypeConverters(Converters::class)

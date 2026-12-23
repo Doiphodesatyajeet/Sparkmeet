@@ -7,6 +7,7 @@ import com.example.data.local.SparkDatabase
 import com.example.data.model.UserPresence
 import com.example.data.model.UserProfile
 import com.example.data.model.readString
+import com.example.data.model.sanitizedForPublicSearch
 import com.example.data.model.toUserProfileSafe
 import com.example.data.presence.PresenceBackend
 import com.example.data.presence.PresenceSubscription
@@ -83,13 +84,81 @@ class UserRepository(
                             it.userId != currentUserId &&
                             !it.isBanned &&
                             !it.isSuspended &&
-                            it.displayName != "Matang Connect Member" &&
                             it.displayName != "SparkMeet Member"
                     }
                     ?: emptyList()
                 trySend(users)
             }
         awaitClose { registration.remove() }
+    }
+
+    suspend fun searchUsersByExactUsernameOrId(
+        rawQuery: String,
+        currentUserId: String
+    ): List<UserProfile> {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isBlank()) return emptyList()
+
+        val resultsById = linkedMapOf<String, UserProfile>()
+
+        fun acceptCandidate(profile: UserProfile?) {
+            if (profile == null) return
+            if (profile.userId.isBlank() || profile.userId == currentUserId) return
+            if (profile.isBanned || profile.isSuspended) return
+            if (profile.displayName == "SparkMeet Member" && profile.username.isBlank()) return
+            resultsById[profile.userId] = profile.sanitizedForPublicSearch()
+        }
+
+        // 1. Exact unique User ID lookup (Firestore doc ID, plus userId field fallback)
+        if (!trimmed.startsWith("@") && !trimmed.contains(" ") && !trimmed.contains("/")) {
+            val byDocId = runCatching {
+                firestore.collection("users").document(trimmed).get().await()
+                    .takeIf { it.exists() }
+                    ?.toUserProfileSafe()
+            }.getOrNull()
+            if (byDocId != null) {
+                acceptCandidate(byDocId)
+            } else {
+                runCatching {
+                    firestore.collection("users")
+                        .whereEqualTo("userId", trimmed)
+                        .limit(5)
+                        .get()
+                        .await()
+                        .documents
+                        .mapNotNull { it.toUserProfileSafe() }
+                }.getOrDefault(emptyList()).forEach(::acceptCandidate)
+            }
+        }
+
+        // 2. Exact username / handle lookup (normalized lowercase without '@', plus exact-case legacy check)
+        val rawHandle = trimmed.removePrefix("@").trim()
+        val normalizedHandle = rawHandle.lowercase()
+        if (normalizedHandle.isNotBlank() && !normalizedHandle.contains(" ")) {
+            runCatching {
+                firestore.collection("users")
+                    .whereEqualTo("username", normalizedHandle)
+                    .limit(10)
+                    .get()
+                    .await()
+                    .documents
+                    .mapNotNull { it.toUserProfileSafe() }
+            }.getOrDefault(emptyList()).forEach(::acceptCandidate)
+
+            if (rawHandle != normalizedHandle) {
+                runCatching {
+                    firestore.collection("users")
+                        .whereEqualTo("username", rawHandle)
+                        .limit(5)
+                        .get()
+                        .await()
+                        .documents
+                        .mapNotNull { it.toUserProfileSafe() }
+                }.getOrDefault(emptyList()).forEach(::acceptCandidate)
+            }
+        }
+
+        return resultsById.values.toList()
     }
 
     suspend fun getPrivateBirthDate(uid: String): String {
@@ -112,6 +181,130 @@ class UserRepository(
         }
     }
 
+    suspend fun saveOnboardingStepProgress(
+        uid: String,
+        currentProfile: UserProfile,
+        stepCompleted: Int,
+        name: String = currentProfile.name.ifBlank { currentProfile.firstName },
+        username: String = currentProfile.username,
+        birthDate: String = currentProfile.effectiveBirthDate,
+        gender: String = currentProfile.gender,
+        interestedIn: String = currentProfile.interestedIn,
+        city: String = currentProfile.city,
+        country: String = currentProfile.country,
+        interests: List<String> = currentProfile.allInterests,
+        bio: String = currentProfile.effectiveBio,
+        newPhotoUri: Uri? = null,
+        clearPhoto: Boolean = false
+    ): Result<UserProfile> {
+        return try {
+            var resolvedPhotoUrl = if (clearPhoto) "" else currentProfile.primaryPhotoUrl
+            if (newPhotoUri != null) {
+                val uploaded = MediaUploadHelper.uploadProfileOrPostImage(context, newPhotoUri, uid)
+                if (!uploaded.isNullOrBlank()) {
+                    resolvedPhotoUrl = uploaded
+                } else {
+                    return Result.failure(IllegalStateException("Could not upload profile photo. Please check your connection."))
+                }
+            }
+
+            val cleanName = name.trim()
+            val cleanUsername = username.trim().removePrefix("@").lowercase().replace(Regex("[^a-z0-9._]"), "")
+                .ifBlank { cleanName.lowercase().replace(Regex("[^a-z0-9]"), "").take(16) }
+            val cleanCity = city.trim()
+            val cleanCountry = country.trim()
+            val cleanLocation = listOf(cleanCity, cleanCountry).filter { it.isNotBlank() }.joinToString(", ")
+            val cleanBio = bio.trim()
+            val cleanInterests = interests.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val cleanGender = gender.trim()
+            val cleanInterestedIn = interestedIn.trim()
+            val cleanBirthDate = birthDate.trim()
+            val computedAge = com.example.data.model.calculateAgeFromBirthDate(cleanBirthDate)
+                ?: currentProfile.age.takeIf { it > 0 }
+                ?: 0
+            val nextStep = maxOf(currentProfile.onboardingStep, stepCompleted)
+            val now = System.currentTimeMillis()
+
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "uid" to uid,
+                "name" to cleanName,
+                "firstName" to cleanName.substringBefore(" ").ifBlank { cleanName },
+                "displayName" to cleanName,
+                "username" to cleanUsername,
+                "city" to cleanCity,
+                "country" to cleanCountry,
+                "location" to cleanLocation,
+                "bio" to cleanBio,
+                "aboutMe" to cleanBio,
+                "interests" to cleanInterests,
+                "hobbies" to cleanInterests,
+                "gender" to cleanGender,
+                "interestedIn" to cleanInterestedIn,
+                "age" to computedAge,
+                "photoUrl" to resolvedPhotoUrl,
+                "photoURL" to resolvedPhotoUrl,
+                "profileImage" to resolvedPhotoUrl,
+                "photoUrls" to if (resolvedPhotoUrl.isNotBlank()) listOf(resolvedPhotoUrl) else emptyList<String>(),
+                "onboardingStep" to nextStep,
+                "onboardingCompleted" to false,
+                "profileCompleted" to false,
+                "isProfileComplete" to false,
+                "updatedAt" to now
+            )
+
+            firestore.collection("users").document(uid)
+                .set(payload, SetOptions.merge())
+                .await()
+
+            if (cleanBirthDate.isNotBlank()) {
+                firestore.collection("users").document(uid)
+                    .collection("private").document("details")
+                    .set(
+                        mapOf(
+                            "userId" to uid,
+                            "birthDate" to cleanBirthDate,
+                            "updatedAt" to now
+                        ),
+                        SetOptions.merge()
+                    )
+                    .await()
+            }
+
+            val updatedProfile = currentProfile.copy(
+                name = cleanName,
+                firstName = cleanName.substringBefore(" ").ifBlank { cleanName },
+                username = cleanUsername,
+                city = cleanCity,
+                country = cleanCountry,
+                location = cleanLocation,
+                bio = cleanBio,
+                aboutMe = cleanBio,
+                interests = cleanInterests,
+                hobbies = cleanInterests,
+                gender = cleanGender,
+                interestedIn = cleanInterestedIn,
+                birthDate = cleanBirthDate,
+                birthday = cleanBirthDate,
+                age = computedAge,
+                photoUrl = resolvedPhotoUrl,
+                profileImage = resolvedPhotoUrl,
+                photoUrls = if (resolvedPhotoUrl.isNotBlank()) listOf(resolvedPhotoUrl) else emptyList(),
+                onboardingStep = nextStep,
+                onboardingCompleted = false,
+                profileCompleted = false,
+                isProfileComplete = false,
+                hasExplicitIncompleteOnboarding = true,
+                updatedAt = now
+            )
+            database.userProfileDao().upsertUser(updatedProfile)
+            Result.success(updatedProfile)
+        } catch (e: Exception) {
+            Log.e(TAG, "saveOnboardingStepProgress failed", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveProfile(
         uid: String,
         name: String,
@@ -125,10 +318,12 @@ class UserRepository(
         existingPhotoUrl: String,
         newPhotoUri: Uri?,
         gender: String = "",
-        birthDate: String = ""
+        birthDate: String = "",
+        interestedIn: String = "",
+        clearPhoto: Boolean = false
     ): Result<UserProfile> {
         return try {
-            var resolvedPhotoUrl = existingPhotoUrl
+            var resolvedPhotoUrl = if (clearPhoto) "" else existingPhotoUrl
             if (newPhotoUri != null) {
                 val uploaded = MediaUploadHelper.uploadProfileOrPostImage(context, newPhotoUri, uid)
                 if (!uploaded.isNullOrBlank()) {
@@ -149,7 +344,12 @@ class UserRepository(
             val cleanOccupation = occupation.trim()
             val cleanEducation = education.trim()
             val cleanGender = gender.trim()
+            val cleanInterestedIn = interestedIn.trim()
             val cleanBirthDate = birthDate.trim()
+            val existingCached = getUserProfile(uid)
+            val computedAge = com.example.data.model.calculateAgeFromBirthDate(cleanBirthDate)
+                ?: existingCached?.age?.takeIf { it > 0 }
+                ?: 0
             val now = System.currentTimeMillis()
 
             val updatePayload = mutableMapOf<String, Any>(
@@ -169,12 +369,15 @@ class UserRepository(
                 "occupation" to cleanOccupation,
                 "education" to cleanEducation,
                 "gender" to cleanGender,
-                "lookingFor" to "Friendship",
-                "relationshipGoal" to "Friendship",
+                "interestedIn" to cleanInterestedIn,
+                "age" to computedAge,
+                "lookingFor" to (existingCached?.lookingFor?.ifBlank { "Friendship" } ?: "Friendship"),
+                "relationshipGoal" to (existingCached?.relationshipGoal?.ifBlank { "Friendship" } ?: "Friendship"),
                 "photoUrl" to resolvedPhotoUrl,
                 "photoURL" to resolvedPhotoUrl,
                 "profileImage" to resolvedPhotoUrl,
                 "photoUrls" to if (resolvedPhotoUrl.isNotBlank()) listOf(resolvedPhotoUrl) else emptyList<String>(),
+                "onboardingStep" to 9,
                 "onboardingCompleted" to true,
                 "profileCompleted" to true,
                 "isProfileComplete" to true,
@@ -216,7 +419,7 @@ class UserRepository(
                 }
             }
 
-            val updatedProfile = (getUserProfile(uid) ?: UserProfile(userId = uid)).copy(
+            val updatedProfile = (existingCached ?: UserProfile(userId = uid)).copy(
                 name = cleanName,
                 firstName = cleanName.substringBefore(" "),
                 username = cleanUsername,
@@ -230,11 +433,14 @@ class UserRepository(
                 occupation = cleanOccupation,
                 education = cleanEducation,
                 gender = cleanGender,
+                interestedIn = cleanInterestedIn,
                 birthDate = cleanBirthDate,
                 birthday = cleanBirthDate,
+                age = computedAge,
                 photoUrl = resolvedPhotoUrl,
                 profileImage = resolvedPhotoUrl,
                 photoUrls = if (resolvedPhotoUrl.isNotBlank()) listOf(resolvedPhotoUrl) else emptyList(),
+                onboardingStep = 9,
                 onboardingCompleted = true,
                 profileCompleted = true,
                 isProfileComplete = true,

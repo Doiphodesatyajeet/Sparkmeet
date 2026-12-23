@@ -24,7 +24,7 @@ class GreetingScreenshotTest {
   fun greeting_screenshot() {
     composeTestRule.setContent {
       SparkMeetTheme {
-        Text("Matang Connect")
+        Text("SparkMeet")
       }
     }
 

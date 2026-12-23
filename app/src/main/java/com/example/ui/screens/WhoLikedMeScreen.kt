@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +25,13 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ProfileLike
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ProfileAvatar
+import com.example.ui.theme.BorderColor
+import com.example.ui.theme.CardBackground
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryText
+import com.example.ui.theme.SecondaryBackground
+import com.example.ui.theme.SecondaryGold
+import com.example.ui.theme.SecondaryText
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,27 +48,36 @@ fun WhoLikedMeScreen(
     onRestoreClick: () -> Unit
 ) {
     Scaffold(
+        containerColor = PrimaryBackground,
         topBar = {
-            TopAppBar(
-                title = { Text("Who Liked Me", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("who_liked_me_back_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = SecondaryBackground,
+                        titleContentColor = PrimaryText,
+                        navigationIconContentColor = SecondaryGold
+                    ),
+                    title = { Text("Who Liked Me", fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("who_liked_me_back_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
                     }
-                }
-            )
+                )
+                HorizontalDivider(color = BorderColor, thickness = 1.dp)
+            }
         },
         modifier = Modifier.testTag("who_liked_me_screen")
     ) { innerPadding ->
         if (!isPremiumActive) {
             PremiumFeatureGateCard(
                 title = "Who Liked Me",
-                description = "See everyone in the Matang Connect community who liked your profile with Matang Connect Premium.",
+                description = "See everyone on SparkMeet who liked your profile with VIP membership.",
                 isExpired = isPremiumExpired,
                 onUpgradeClick = onUpgradeClick,
                 onRestoreClick = onRestoreClick,
@@ -73,6 +90,7 @@ fun WhoLikedMeScreen(
                 subtitle = "When members like your profile, they will appear right here.",
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(PrimaryBackground)
                     .padding(innerPadding)
             )
         } else {
@@ -82,6 +100,7 @@ fun WhoLikedMeScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(PrimaryBackground)
                     .padding(innerPadding)
                     .testTag("who_liked_me_list")
             ) {
@@ -109,8 +128,8 @@ private fun ProfileLikeRowCard(
 
     Card(
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        border = BorderStroke(1.dp, BorderColor),
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -133,7 +152,8 @@ private fun ProfileLikeRowCard(
                 Text(
                     text = like.displayName,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -148,7 +168,7 @@ private fun ProfileLikeRowCard(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = SecondaryText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -158,7 +178,7 @@ private fun ProfileLikeRowCard(
             Icon(
                 imageVector = Icons.Default.Favorite,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = SecondaryGold,
                 modifier = Modifier.size(20.dp)
             )
         }

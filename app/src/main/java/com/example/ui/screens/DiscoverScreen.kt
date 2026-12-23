@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -13,31 +17,43 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonSearch
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.ads.AdMobManager
 import com.example.ads.AdaptiveBannerAdView
+import com.example.config.DevNoticeUiState
 import com.example.data.model.FriendRequest
 import com.example.data.model.SOCIAL_INTEREST_OPTIONS
 import com.example.data.model.UserProfile
+import com.example.ui.components.DevNoticeBanner
 import com.example.ui.components.DiscoverUserCard
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.InterestChip
 import com.example.ui.components.SparkMeetLogoBadge
-
-private tailrec fun Context.findDiscoverActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findDiscoverActivity()
-    else -> null
-}
+import com.example.ui.theme.BorderColor
+import com.example.ui.theme.CardBackground
+import com.example.ui.theme.DarkObsidianColors
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryGold
+import com.example.ui.theme.PrimaryText
+import com.example.ui.theme.SecondaryGold
+import com.example.ui.theme.SecondaryText
+import com.example.ui.theme.SoftGold
 
 @Composable
 fun DiscoverScreen(
@@ -57,16 +73,45 @@ fun DiscoverScreen(
     onAcceptRequest: (FriendRequest) -> Unit,
     onOpenChat: (String) -> Unit,
     onSpotlightUnlocked: () -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    likedUserIds: Set<String> = emptySet(),
+    passedCount: Int = 0,
+    unreadNotificationsCount: Int = 0,
+    devNoticeState: DevNoticeUiState = DevNoticeUiState(),
+    onDismissDevNotice: () -> Unit = {},
+    onOpenNotifications: (() -> Unit)? = null,
+    onToggleProfileLike: ((UserProfile) -> Unit)? = null,
+    onSuperLike: ((UserProfile) -> Unit)? = null,
+    onPassUser: ((UserProfile) -> Unit)? = null,
+    onResetPassedProfiles: (() -> Unit)? = null,
+    searchResults: List<UserProfile>? = null,
+    isSearchingUsers: Boolean = false,
+    onSwipeLike: ((UserProfile) -> Unit)? = null,
+    isPremium: Boolean = currentUser.isPremium,
+    canShowAds: Boolean = !isPremium,
+    remainingSwipes: Int? = null,
+    isSwipeExhausted: Boolean = false,
+    onSwipeQuotaBlocked: (() -> Unit)? = null,
+    onUpgradeClick: (() -> Unit)? = null,
+    isSpotlightBusy: Boolean = false,
+    onRequestSpotlightBoost: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findDiscoverActivity() }
-    val adMobManager = remember(context) { AdMobManager.getInstance(context) }
     val isSpotlightActive = spotlightUntilMs > System.currentTimeMillis()
+    val isSearchMode = searchQuery.isNotBlank()
+    val displayedUsers = if (isSearchMode && searchResults != null) searchResults else users
+    var isSearchExpanded by rememberSaveable { mutableStateOf(searchQuery.isNotEmpty()) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(isSearchExpanded) {
+        if (isSearchExpanded) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(PrimaryBackground)
             .statusBarsPadding()
             .testTag("discover_screen")
     ) {
@@ -75,43 +120,147 @@ fun DiscoverScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SparkMeetLogoBadge(size = 30.dp, contentDescription = null)
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = "Discover People",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Find people who share your interests",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    SparkMeetLogoBadge(size = 34.dp, contentDescription = null)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Discover",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = PrimaryText
+                        )
+                        Text(
+                            text = buildString {
+                                append("Curated matches")
+                                val pref = currentUser.interestedIn.trim()
+                                if (pref.isNotBlank()) {
+                                    append(" • Showing: $pref")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SecondaryGold,
+                            modifier = Modifier.testTag("discover_preference_subtitle")
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            if (isSearchExpanded) {
+                                onSearchChange("")
+                                isSearchExpanded = false
+                            } else {
+                                isSearchExpanded = true
+                            }
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("discover_search_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Outlined.Search,
+                            contentDescription = if (isSearchExpanded) "Close search" else "Search",
+                            tint = SecondaryGold
+                        )
+                    }
+
+                    if (onOpenNotifications != null) {
+                        IconButton(
+                            onClick = onOpenNotifications,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_notifications_button")
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadNotificationsCount > 0) {
+                                        Badge(
+                                            containerColor = PrimaryGold,
+                                            contentColor = PrimaryBackground
+                                        ) {
+                                            Text(
+                                                text = if (unreadNotificationsCount > 99) "99+" else unreadNotificationsCount.toString(),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Notifications,
+                                    contentDescription = "Notifications",
+                                    tint = SecondaryGold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search by name, city, or hobby...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("discover_search_input")
+            DevNoticeBanner(
+                state = devNoticeState,
+                onDismiss = onDismissDevNotice
             )
+
+            AnimatedVisibility(
+                visible = isSearchExpanded,
+                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(180))
+            ) {
+                Column {
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        placeholder = { Text("Search by @username, user ID, name, city...", color = SecondaryText) },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Search, contentDescription = null, tint = SecondaryGold)
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    if (searchQuery.isNotEmpty()) {
+                                        onSearchChange("")
+                                    } else {
+                                        isSearchExpanded = false
+                                    }
+                                },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = if (searchQuery.isNotEmpty()) "Clear search" else "Close search",
+                                    tint = SecondaryText
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = CardBackground,
+                            unfocusedContainerColor = CardBackground,
+                            focusedBorderColor = SecondaryGold,
+                            unfocusedBorderColor = BorderColor,
+                            focusedTextColor = PrimaryText,
+                            unfocusedTextColor = PrimaryText
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
+                            .testTag("discover_search_input")
+                    )
+                }
+            }
         }
 
         LazyRow(
@@ -136,94 +285,179 @@ fun DiscoverScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        if (users.isEmpty()) {
+        if (!isPremium && remainingSwipes != null) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = CardBackground,
+                border = BorderStroke(1.dp, if (isSwipeExhausted) SecondaryGold else BorderColor),
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 2.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .let { base ->
+                        if (onUpgradeClick != null) base.clickable(onClick = onUpgradeClick) else base
+                    }
+                    .testTag("discover_quota_badge")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WorkspacePremium,
+                        contentDescription = null,
+                        tint = SecondaryGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (isSwipeExhausted) {
+                            "0 swipes left today • Tap to unlock more"
+                        } else {
+                            "$remainingSwipes daily swipes remaining"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isSwipeExhausted) SoftGold else SecondaryText
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        if (isSearchMode && isSearchingUsers && displayedUsers.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("discover_search_loading")
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = PrimaryGold)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Searching members...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SecondaryGold
+                    )
+                }
+            }
+        } else if (displayedUsers.isEmpty()) {
+            val hasFilters = searchQuery.isNotEmpty() || selectedInterest != null
+            val hasSkippedOnly = !hasFilters && passedCount > 0 && onResetPassedProfiles != null
             EmptyStateView(
                 icon = Icons.Outlined.PersonSearch,
-                title = "No members match right now",
-                subtitle = "Try clearing your search filter or check back soon as new people join Matang Connect.",
-                actionLabel = if (searchQuery.isNotEmpty() || selectedInterest != null) "Clear Filters" else null,
-                onAction = if (searchQuery.isNotEmpty() || selectedInterest != null) {
-                    {
-                        onSearchChange("")
-                        onSelectInterest(null)
+                title = if (hasSkippedOnly) "You've seen everyone for now" else "No members match right now",
+                subtitle = when {
+                    isSearchMode -> "No real member matched \"$searchQuery\". Try an exact @username, user ID, name, or city."
+                    hasSkippedOnly -> "Review skipped profiles again or check back soon for new SparkMeet members."
+                    currentUser.interestedIn.isNotBlank() && !currentUser.interestedIn.equals("Everyone", ignoreCase = true) ->
+                        "No ${currentUser.interestedIn.lowercase()} match your current filter. Try clearing search filters or updating your preference in Profile."
+                    else -> "Try clearing your search filter or check back soon as new members join SparkMeet."
+                },
+                actionLabel = when {
+                    hasFilters -> "Clear Filters"
+                    hasSkippedOnly -> "Show Skipped Profiles ($passedCount)"
+                    else -> null
+                },
+                onAction = when {
+                    hasFilters -> {
+                        {
+                            onSearchChange("")
+                            onSelectInterest(null)
+                        }
                     }
-                } else null,
+                    hasSkippedOnly -> onResetPassedProfiles
+                    else -> null
+                },
                 modifier = Modifier.weight(1f)
             )
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                if (!currentUser.isPremium) {
+                if (!isSearchMode && canShowAds) {
                     item(key = "spotlight_card") {
                         Card(
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = CardBackground),
+                            border = BorderStroke(1.dp, PrimaryGold.copy(alpha = 0.45f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 600.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.padding(14.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Brush.linearGradient(DarkObsidianColors))
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.padding(16.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = SecondaryGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isSpotlightActive) "Spotlight Active" else "Profile Spotlight",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SoftGold
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(3.dp))
                                         Text(
-                                            text = if (isSpotlightActive) "Spotlight Active" else "Profile Spotlight",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            text = if (isSpotlightActive) {
+                                                "Your profile is highlighted to compatible members right now."
+                                            } else {
+                                                "Watch a short ad to highlight your profile for 30 min."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SecondaryText
                                         )
                                     }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = if (isSpotlightActive) {
-                                            "Your profile is highlighted to new friends right now."
-                                        } else {
-                                            "Watch a quick ad to highlight your profile for 30 min."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                    )
-                                }
-                                if (!isSpotlightActive) {
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Button(
-                                        onClick = {
-                                            if (activity != null) {
-                                                adMobManager.showRewardedAd(
-                                                    activity = activity,
-                                                    onRewardEarned = onSpotlightUnlocked,
-                                                    onAdNotReady = {
-                                                        onShowMessage("Ad is loading. Please try again in a few seconds.")
-                                                    },
-                                                    onAdDismissedWithoutReward = {
-                                                        onShowMessage("Finish watching the ad to activate Spotlight.")
-                                                    }
+                                    if (!isSpotlightActive) {
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Button(
+                                            onClick = {
+                                                onRequestSpotlightBoost?.invoke()
+                                                    ?: onShowMessage("Profile Spotlight requires server-verified reward verification.")
+                                            },
+                                            enabled = !isSpotlightBusy,
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = PrimaryGold,
+                                                contentColor = PrimaryBackground
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("discover_spotlight_boost_button")
+                                        ) {
+                                            if (isSpotlightBusy) {
+                                                CircularProgressIndicator(
+                                                    color = PrimaryBackground,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(16.dp)
                                                 )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Verifying...", fontWeight = FontWeight.Bold)
+                                            } else {
+                                                Text("Boost", fontWeight = FontWeight.Bold)
                                             }
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.heightIn(min = 42.dp)
-                                    ) {
-                                        Text("Boost", fontWeight = FontWeight.SemiBold)
+                                        }
                                     }
                                 }
                             }
@@ -231,7 +465,45 @@ fun DiscoverScreen(
                     }
                 }
 
-                itemsIndexed(users, key = { _, user -> user.userId }) { _, user ->
+                if (!isSearchMode && passedCount > 0 && onResetPassedProfiles != null) {
+                    item(key = "rewind_skipped_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = CardBackground,
+                            border = BorderStroke(1.dp, BorderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 600.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "$passedCount skipped profile${if (passedCount == 1) "" else "s"} hidden",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SecondaryText
+                                )
+                                TextButton(
+                                    onClick = onResetPassedProfiles,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        tint = SecondaryGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Rewind", color = SecondaryGold, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(displayedUsers, key = { _, user -> user.userId }) { _, user ->
                     val connected = isConnectedWith(user.userId)
                     val sent = hasSentRequestTo(user.userId)
                     val incoming = incomingRequestFrom(user.userId)
@@ -250,12 +522,61 @@ fun DiscoverScreen(
                                 else -> onSendFriendRequest(user)
                             }
                         },
-                        modifier = Modifier.widthIn(max = 600.dp)
+                        isLiked = user.userId in likedUserIds,
+                        onLikeToggle = if (!isSearchMode) {
+                            onToggleProfileLike?.let { callback ->
+                                {
+                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                        onSwipeQuotaBlocked()
+                                    } else {
+                                        callback(user)
+                                    }
+                                }
+                            }
+                        } else null,
+                        onSwipeLike = if (!isSearchMode) {
+                            (onSwipeLike ?: onToggleProfileLike)?.let { callback ->
+                                {
+                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                        onSwipeQuotaBlocked()
+                                    } else {
+                                        callback(user)
+                                    }
+                                }
+                            }
+                        } else null,
+                        onSuperLike = if (!isSearchMode) {
+                            onSuperLike?.let { callback ->
+                                {
+                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                        onSwipeQuotaBlocked()
+                                    } else {
+                                        callback(user)
+                                    }
+                                }
+                            }
+                        } else null,
+                        onPassClick = if (!isSearchMode) {
+                            onPassUser?.let { callback ->
+                                {
+                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                        onSwipeQuotaBlocked()
+                                    } else {
+                                        callback(user)
+                                    }
+                                }
+                            }
+                        } else null,
+                        showConnectAction = isSearchMode,
+                        enableSwipe = !isSearchMode,
+                        modifier = Modifier
+                            .widthIn(max = 600.dp)
+                            .clip(RoundedCornerShape(26.dp))
                     )
                 }
             }
         }
 
-        AdaptiveBannerAdView(isPremium = currentUser.isPremium)
+        AdaptiveBannerAdView(isPremium = isPremium, isAdAllowed = canShowAds)
     }
 }

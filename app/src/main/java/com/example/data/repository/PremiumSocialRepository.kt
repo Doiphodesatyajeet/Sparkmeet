@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure privacy, self-view, cooldown deduplication, and moderation filters for
- * Matang Connect Premium social signals (Profile Visitors & Who Liked Me).
+ * SparkMeet Premium social signals (Profile Visitors & Who Liked Me).
  */
 object PremiumSocialPrivacyFilter {
     const val DEFAULT_VISIT_COOLDOWN_MS = 30 * 60 * 1000L
@@ -310,65 +310,37 @@ class PremiumSocialRepository(
         }
     }
 
-    suspend fun toggleProfileLike(
-        currentUser: UserProfile,
-        target: UserProfile,
-        currentlyLiked: Boolean,
-        blockedIds: Set<String>
-    ): Result<Boolean> {
-        if (currentUser.userId.isBlank() || target.userId.isBlank()) {
+    /**
+     * Deletes an existing profile like (`profile_likes` + `sent_profile_likes`).
+     * Creating profile likes is performed exclusively server-side inside `performSwipeAction`
+     * so clients can never bypass daily swipe quotas.
+     */
+    suspend fun unlikeProfile(
+        currentUserId: String,
+        targetUserId: String
+    ): Result<Unit> {
+        val cleanCurrent = currentUserId.trim()
+        val cleanTarget = targetUserId.trim()
+        if (cleanCurrent.isBlank() || cleanTarget.isBlank() || cleanCurrent == cleanTarget) {
             return Result.failure(IllegalArgumentException("Invalid user ID."))
-        }
-        if (currentUser.userId == target.userId) {
-            return Result.failure(IllegalArgumentException("You cannot like your own profile."))
-        }
-        if (target.userId in blockedIds) {
-            return Result.failure(IllegalStateException("Cannot interact with a blocked member."))
         }
         return try {
             val incomingLikeRef = firestore.collection("users")
-                .document(target.userId)
+                .document(cleanTarget)
                 .collection("profile_likes")
-                .document(currentUser.userId)
+                .document(cleanCurrent)
             val sentLikeRef = firestore.collection("users")
-                .document(currentUser.userId)
+                .document(cleanCurrent)
                 .collection("sent_profile_likes")
-                .document(target.userId)
+                .document(cleanTarget)
 
             val batch = firestore.batch()
-            if (currentlyLiked) {
-                batch.delete(incomingLikeRef)
-                batch.delete(sentLikeRef)
-            } else {
-                val now = System.currentTimeMillis()
-                batch.set(
-                    incomingLikeRef,
-                    hashMapOf(
-                        "likerId" to currentUser.userId,
-                        "targetUserId" to target.userId,
-                        "likerName" to currentUser.displayName.take(80),
-                        "likerUsername" to currentUser.username.removePrefix("@").take(40),
-                        "likerPhotoUrl" to PremiumSocialPrivacyFilter.sanitizePublicPhotoUrl(currentUser.primaryPhotoUrl),
-                        "likerCity" to currentUser.displayLocation.take(60),
-                        "createdAt" to now,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    ),
-                    SetOptions.merge()
-                )
-                batch.set(
-                    sentLikeRef,
-                    hashMapOf(
-                        "likerId" to currentUser.userId,
-                        "targetUserId" to target.userId,
-                        "createdAt" to now
-                    ),
-                    SetOptions.merge()
-                )
-            }
+            batch.delete(incomingLikeRef)
+            batch.delete(sentLikeRef)
             batch.commit().await()
-            Result.success(!currentlyLiked)
+            Result.success(Unit)
         } catch (e: Exception) {
-            Log.w(TAG, "toggleProfileLike failed: ${e.message}")
+            Log.w(TAG, "unlikeProfile failed: ${e.message}")
             Result.failure(e)
         }
     }

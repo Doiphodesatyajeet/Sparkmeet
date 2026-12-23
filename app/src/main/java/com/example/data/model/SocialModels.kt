@@ -164,7 +164,7 @@ fun DocumentSnapshot.toPostSafe(): Post? {
     return Post(
         postId = data.readString("postId").ifBlank { id },
         authorId = data.readString("authorId"),
-        authorName = data.readString("authorName").ifBlank { "Matang Connect Member" },
+        authorName = data.readString("authorName").ifBlank { "SparkMeet Member" },
         authorUsername = data.readString("authorUsername"),
         authorPhotoUrl = data.readString("authorPhotoUrl"),
         authorCity = data.readString("authorCity"),
@@ -184,7 +184,7 @@ fun DocumentSnapshot.toFriendRequestSafe(): FriendRequest? {
     return FriendRequest(
         requestId = data.readString("requestId").ifBlank { id },
         senderId = data.readString("senderId"),
-        senderName = data.readString("senderName").ifBlank { "Matang Connect Member" },
+        senderName = data.readString("senderName").ifBlank { "SparkMeet Member" },
         senderPhotoUrl = data.readString("senderPhotoUrl"),
         senderCity = data.readString("senderCity"),
         receiverId = data.readString("receiverId"),

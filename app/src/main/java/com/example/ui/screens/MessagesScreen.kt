@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,6 +25,13 @@ import com.example.data.model.ConversationSummary
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ProfileAvatar
 import com.example.ui.components.SparkMeetLogoBadge
+import com.example.ui.theme.BorderColor
+import com.example.ui.theme.CardBackground
+import com.example.ui.theme.PrimaryBackground
+import com.example.ui.theme.PrimaryGold
+import com.example.ui.theme.PrimaryText
+import com.example.ui.theme.SecondaryGold
+import com.example.ui.theme.SecondaryText
 
 @Composable
 fun MessagesScreen(
@@ -43,6 +52,7 @@ fun MessagesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(PrimaryBackground)
             .statusBarsPadding()
             .testTag("messages_screen")
     ) {
@@ -52,29 +62,47 @@ fun MessagesScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SparkMeetLogoBadge(size = 30.dp, contentDescription = null)
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Messages",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                SparkMeetLogoBadge(size = 34.dp, contentDescription = null)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "Messages",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = PrimaryText
+                    )
+                    Text(
+                        text = "Private real-time conversations",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SecondaryGold
+                    )
+                }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search conversations...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text("Search conversations...", color = SecondaryText) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SecondaryGold) },
                 trailingIcon = {
                     if (search.isNotEmpty()) {
-                        IconButton(onClick = { search = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        IconButton(
+                            onClick = { search = "" },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search", tint = SecondaryText)
                         }
                     }
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = CardBackground,
+                    unfocusedContainerColor = CardBackground,
+                    focusedBorderColor = SecondaryGold,
+                    unfocusedBorderColor = BorderColor,
+                    focusedTextColor = PrimaryText,
+                    unfocusedTextColor = PrimaryText
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -83,8 +111,8 @@ fun MessagesScreen(
             EmptyStateView(
                 icon = Icons.AutoMirrored.Outlined.Chat,
                 title = "No messages yet",
-                subtitle = "Connect with friends in Discover or Friends and start a conversation.",
-                actionLabel = "View Friends",
+                subtitle = "Match with members in Discover and start a private conversation.",
+                actionLabel = "View Matches",
                 onAction = onExploreFriends,
                 modifier = Modifier.weight(1f)
             )
@@ -96,13 +124,18 @@ fun MessagesScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filtered, key = { it.conversationId }) { item ->
+                    val hasUnread = item.unreadCount > 0
                     Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardBackground),
+                        border = BorderStroke(
+                            width = if (hasUnread) 1.25.dp else 1.dp,
+                            color = if (hasUnread) SecondaryGold else BorderColor
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 600.dp)
+                            .clip(RoundedCornerShape(20.dp))
                             .clickable { onOpenChat(item.partnerUser.userId) }
                             .testTag("conversation_${item.partnerUser.userId}")
                     ) {
@@ -115,7 +148,8 @@ fun MessagesScreen(
                                 contentDescription = item.partnerUser.displayName,
                                 size = 54.dp,
                                 showOnlineBadge = true,
-                                isOnline = item.partnerUser.isOnline
+                                isOnline = item.partnerUser.isOnline,
+                                gender = item.partnerUser.gender
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -127,6 +161,8 @@ fun MessagesScreen(
                                     Text(
                                         text = item.partnerUser.displayName,
                                         style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrimaryText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -140,7 +176,7 @@ fun MessagesScreen(
                                         Text(
                                             text = time,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (hasUnread) SecondaryGold else SecondaryText
                                         )
                                     }
                                 }
@@ -153,20 +189,19 @@ fun MessagesScreen(
                                     Text(
                                         text = item.lastMessage.ifBlank { "Tap to start chatting" },
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (item.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (item.unreadCount > 0) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (hasUnread) PrimaryText else SecondaryText,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (item.unreadCount > 0) {
+                                    if (hasUnread) {
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Badge {
-                                            Text(item.unreadCount.toString())
+                                        Badge(
+                                            containerColor = PrimaryGold,
+                                            contentColor = PrimaryBackground
+                                        ) {
+                                            Text(item.unreadCount.toString(), fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }

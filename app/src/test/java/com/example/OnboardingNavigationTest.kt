@@ -1,9 +1,15 @@
 package com.example
 
+import com.example.data.model.OnboardingStep
 import com.example.data.model.UserProfile
+import com.example.data.model.calculateAgeFromBirthDate
+import com.example.data.model.determineInitialOnboardingStep
 import com.example.data.model.evaluateSocialOnboardingCompletion
+import com.example.data.model.isAtLeast18YearsOld
+import com.example.data.model.matchesDatingPreference
 import com.example.ui.navigation.SparkRouteGuard
 import com.example.ui.navigation.SparkRoutes
+import com.example.ui.viewmodel.SocialHubViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -113,7 +119,6 @@ class OnboardingNavigationTest {
     fun routeGuard_holdsProtectedRoutesAtSplashUntilAuthCheckCompletes() {
         val protectedBeforeCheck = listOf(
             SparkRoutes.PROFILE_SETUP,
-            SparkRoutes.HOME,
             SparkRoutes.DISCOVER,
             SparkRoutes.CONNECTIONS,
             SparkRoutes.MESSAGES,
@@ -145,12 +150,10 @@ class OnboardingNavigationTest {
     fun routeGuard_redirectsUnauthenticatedProtectedRoutesToAuth() {
         val protectedRoutes = listOf(
             SparkRoutes.PROFILE_SETUP,
-            SparkRoutes.HOME,
             SparkRoutes.DISCOVER,
             SparkRoutes.CONNECTIONS,
             SparkRoutes.MESSAGES,
             SparkRoutes.PROFILE,
-            SparkRoutes.CREATE_POST,
             SparkRoutes.NOTIFICATIONS,
             SparkRoutes.EDIT_PROFILE,
             SparkRoutes.SETTINGS
@@ -179,12 +182,10 @@ class OnboardingNavigationTest {
             isProfileComplete = false
         )
         val postOnboardingRoutes = listOf(
-            SparkRoutes.HOME,
             SparkRoutes.DISCOVER,
             SparkRoutes.CONNECTIONS,
             SparkRoutes.MESSAGES,
             SparkRoutes.PROFILE,
-            SparkRoutes.CREATE_POST,
             SparkRoutes.NOTIFICATIONS,
             SparkRoutes.EDIT_PROFILE,
             SparkRoutes.SETTINGS
@@ -204,7 +205,7 @@ class OnboardingNavigationTest {
     }
 
     @Test
-    fun completedAndLegacyUsers_routeToHomeAndAllowSocialRoutes() {
+    fun completedAndLegacyUsers_routeToDiscoverAndAllowSocialRoutes() {
         val completedUser = UserProfile(
             userId = "completed_uid",
             name = "Priya",
@@ -217,7 +218,9 @@ class OnboardingNavigationTest {
             isProfileComplete = true
         )
         assertTrue(completedUser.isFullyCompleted)
-        assertEquals(SparkRoutes.HOME, SparkRouteGuard.resolvePostAuthRoute(completedUser))
+        assertEquals(SparkRoutes.DISCOVER, SparkRouteGuard.resolvePostAuthRoute(completedUser))
+        assertEquals(4, SparkRoutes.bottomTabRoutes.size)
+        assertTrue(SparkRoutes.DISCOVER in SparkRoutes.bottomTabRoutes)
         assertEquals(
             SparkRoutes.DISCOVER,
             SparkRouteGuard.resolveGuardedRoute(
@@ -227,5 +230,81 @@ class OnboardingNavigationTest {
                 currentProfile = completedUser
             )
         )
+    }
+
+    @Test
+    fun incompleteUserResumesAtFirstMissingStep_withoutErasingSavedProgress() {
+        val freshGoogleUser = UserProfile(userId = "u1", name = "Aarav", hasExplicitIncompleteOnboarding = true, onboardingStep = 0)
+        assertEquals(OnboardingStep.NAME, determineInitialOnboardingStep(freshGoogleUser))
+
+        val step1Done = freshGoogleUser.copy(name = "Aarav", onboardingStep = 1)
+        assertEquals(OnboardingStep.BIRTH_DATE, determineInitialOnboardingStep(step1Done))
+
+        val underAgeUser = step1Done.copy(birthDate = "2012-01-01", onboardingStep = 2)
+        assertEquals(OnboardingStep.BIRTH_DATE, determineInitialOnboardingStep(underAgeUser))
+
+        val adultStep2Done = step1Done.copy(birthDate = "1998-05-10", onboardingStep = 2)
+        assertEquals(OnboardingStep.GENDER, determineInitialOnboardingStep(adultStep2Done))
+
+        val step3Done = adultStep2Done.copy(gender = "Male", onboardingStep = 3)
+        assertEquals(OnboardingStep.DATING_PREFERENCE, determineInitialOnboardingStep(step3Done))
+
+        val step4Done = step3Done.copy(interestedIn = "Women", onboardingStep = 4)
+        assertEquals(OnboardingStep.LOCATION, determineInitialOnboardingStep(step4Done))
+
+        val step5Done = step4Done.copy(city = "Pune", country = "India", onboardingStep = 5)
+        assertEquals(OnboardingStep.INTERESTS, determineInitialOnboardingStep(step5Done))
+
+        val tooFewInterests = step5Done.copy(interests = listOf("Music", "Coffee"), onboardingStep = 6)
+        assertEquals(OnboardingStep.INTERESTS, determineInitialOnboardingStep(tooFewInterests))
+
+        val step6Done = step5Done.copy(interests = listOf("Music", "Coffee", "Travel"), onboardingStep = 6)
+        assertEquals(OnboardingStep.BIO, determineInitialOnboardingStep(step6Done))
+
+        val step7Skipped = step6Done.copy(onboardingStep = 7)
+        assertEquals(OnboardingStep.PHOTO, determineInitialOnboardingStep(step7Skipped))
+
+        val step8Done = step7Skipped.copy(onboardingStep = 8)
+        assertEquals(OnboardingStep.PREVIEW, determineInitialOnboardingStep(step8Done))
+    }
+
+    @Test
+    fun dateOfBirthValidation_enforces18PlusThreshold() {
+        val referenceMs = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(2026, java.util.Calendar.DECEMBER, 18, 12, 0, 0)
+        }.timeInMillis
+
+        assertEquals(17, calculateAgeFromBirthDate("2009-01-10", referenceMs))
+        assertFalse(isAtLeast18YearsOld("2009-01-10", referenceMs))
+
+        assertEquals(18, calculateAgeFromBirthDate("2008-12-18", referenceMs))
+        assertTrue(isAtLeast18YearsOld("2008-12-18", referenceMs))
+
+        assertFalse(isAtLeast18YearsOld("2008-12-19", referenceMs))
+        assertFalse(isAtLeast18YearsOld("2001-02-30", referenceMs))
+    }
+
+    @Test
+    fun discoverFilter_respectsMenWomenAndEveryonePreferences() {
+        val maleUser = UserProfile(userId = "m1", name = "Kabir", gender = "Male")
+        val femaleUser = UserProfile(userId = "f1", name = "Ananya", gender = "Female")
+        val otherUser = UserProfile(userId = "o1", name = "Alex", gender = "Other")
+        val allUsers = listOf(maleUser, femaleUser, otherUser)
+
+        assertTrue(matchesDatingPreference("Men", "Male"))
+        assertFalse(matchesDatingPreference("Men", "Female"))
+        assertTrue(matchesDatingPreference("Women", "Female"))
+        assertFalse(matchesDatingPreference("Women", "Male"))
+        assertTrue(matchesDatingPreference("Everyone", "Other"))
+
+        val menOnly = SocialHubViewModel.filterDiscoverProfiles(allUsers, emptySet(), "", null, "Men")
+        assertEquals(listOf("m1"), menOnly.map { it.userId })
+
+        val womenOnly = SocialHubViewModel.filterDiscoverProfiles(allUsers, emptySet(), "", null, "Women")
+        assertEquals(listOf("f1"), womenOnly.map { it.userId })
+
+        val everyone = SocialHubViewModel.filterDiscoverProfiles(allUsers, emptySet(), "", null, "Everyone")
+        assertEquals(listOf("m1", "f1", "o1"), everyone.map { it.userId })
     }
 }
