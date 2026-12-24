@@ -374,7 +374,13 @@ fun PremiumUpgradePopup(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Verifying reward...", fontWeight = FontWeight.SemiBold)
+                                val busyLabel =
+                                    if (rewardedVerificationState is RewardedVerificationState.AdLoadingOrShowing) {
+                                        "Loading ad..."
+                                    } else {
+                                        "Verifying reward..."
+                                    }
+                                Text(busyLabel, fontWeight = FontWeight.SemiBold)
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.PlayCircle,

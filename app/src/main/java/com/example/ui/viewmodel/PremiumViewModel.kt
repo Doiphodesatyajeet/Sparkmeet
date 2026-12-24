@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 class PremiumViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -135,6 +136,15 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
     private val inFlightProfileLikes = mutableSetOf<String>()
     private val inFlightSwipes = mutableSetOf<String>()
 
+    /**
+     * Tracks client-side rewarded-ad bonus swipes granted in the current session after AdMob's
+     * OnUserEarnedRewardListener fires.
+     *
+     * Security Notice: Client-side rewards are NOT tamper-proof and must NOT be treated as
+     * secure server-verified entitlements.
+     */
+    private var clientGrantedBonusSwipes: Int = 0
+
     private val billingCoordinator = PlayBillingCoordinator(
         packageName = application.packageName,
         gateway = billingBackend,
@@ -170,6 +180,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         }
         if (uid == boundUid) return
         boundUid = uid
+        clientGrantedBonusSwipes = 0
         _entitlementState.value = PremiumEntitlementState(userId = uid)
         _quotaStatus.value = QuotaStatus()
         syncAdEntitlementState()
@@ -346,14 +357,25 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         quotaJob?.cancel()
         quotaJob = viewModelScope.launch {
             monetizationRepository.getQuotaStatus().onSuccess { status ->
-                _quotaStatus.value = status
+                val effectiveStatus = if (status.isPremium) {
+                    clientGrantedBonusSwipes = 0
+                    status
+                } else if (clientGrantedBonusSwipes > 0) {
+                    status.copy(
+                        bonusSwipesCount = status.bonusSwipesCount + clientGrantedBonusSwipes,
+                        remainingSwipes = status.remainingSwipes.coerceAtLeast(0) + clientGrantedBonusSwipes
+                    )
+                } else {
+                    status
+                }
+                _quotaStatus.value = effectiveStatus
                 val currentTrigger = _activeLimitPopup.value
                 val quotaRestored = when (currentTrigger) {
-                    LimitPopupTrigger.SWIPE -> !status.isSwipeExhausted
-                    LimitPopupTrigger.CHAT -> !status.isChatExhausted
+                    LimitPopupTrigger.SWIPE -> !effectiveStatus.isSwipeExhausted
+                    LimitPopupTrigger.CHAT -> !effectiveStatus.isChatExhausted
                     null -> false
                 }
-                if (status.isPremium || quotaRestored) {
+                if (effectiveStatus.isPremium || quotaRestored) {
                     _activeLimitPopup.value = null
                     if (quotaRestored) {
                         pendingRecheckJob?.cancel()
@@ -454,13 +476,26 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
                 )
                 res.fold(
                     onSuccess = { result ->
+                        if (result.isPremium) {
+                            clientGrantedBonusSwipes = 0
+                        }
+                        val effectiveBonus = if (!result.isPremium && clientGrantedBonusSwipes > 0) {
+                            result.bonusSwipesCount + clientGrantedBonusSwipes
+                        } else {
+                            result.bonusSwipesCount
+                        }
+                        val effectiveRemaining = if (!result.isPremium && clientGrantedBonusSwipes > 0) {
+                            result.remainingSwipes.coerceAtLeast(0) + clientGrantedBonusSwipes
+                        } else {
+                            result.remainingSwipes
+                        }
                         _quotaStatus.value = _quotaStatus.value.copy(
                             isPremium = result.isPremium,
                             dailySwipesLimit = result.dailySwipesLimit,
                             dailySwipesCount = result.dailySwipesCount,
                             dailyLikesCount = result.dailyLikesCount,
-                            bonusSwipesCount = result.bonusSwipesCount,
-                            remainingSwipes = result.remainingSwipes,
+                            bonusSwipesCount = effectiveBonus,
+                            remainingSwipes = effectiveRemaining,
                             isLoaded = true
                         )
                         if (normalizedAction == "LIKE" || normalizedAction == "SUPER_LIKE") {
@@ -470,22 +505,69 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
                             _activeLimitPopup.value = null
                         }
                         syncAdEntitlementState()
-                        onSuccess(result)
+                        onSuccess(
+                            result.copy(
+                                bonusSwipesCount = effectiveBonus,
+                                remainingSwipes = effectiveRemaining
+                            )
+                        )
                     },
                     onFailure = { err ->
                         if (err is QuotaExhaustedException) {
                             val reported = err.quotaStatus
-                            _quotaStatus.value = _quotaStatus.value.copy(
-                                isPremium = false,
-                                dailySwipesLimit = reported?.dailySwipesLimit ?: _quotaStatus.value.dailySwipesLimit,
-                                dailySwipesCount = reported?.dailySwipesCount ?: _quotaStatus.value.dailySwipesLimit,
-                                bonusSwipesCount = reported?.bonusSwipesCount ?: 0,
-                                remainingSwipes = 0,
-                                isLoaded = true
-                            )
-                            syncAdEntitlementState()
-                            showLimitPopup(LimitPopupTrigger.SWIPE)
-                            onQuotaBlocked(err)
+                            if (clientGrantedBonusSwipes > 0) {
+                                // Security Notice: Consuming client-side granted bonus swipes locally
+                                // after server daily limit is reached. These are NOT tamper-proof and
+                                // must NOT be treated as secure server-verified entitlements.
+                                clientGrantedBonusSwipes -= 1
+                                val updatedRemaining =
+                                    (reported?.remainingSwipes ?: 0).coerceAtLeast(0) + clientGrantedBonusSwipes
+                                val updatedBonus =
+                                    (reported?.bonusSwipesCount ?: 0).coerceAtLeast(0) + clientGrantedBonusSwipes
+                                val updatedDailyLimit =
+                                    reported?.dailySwipesLimit ?: _quotaStatus.value.dailySwipesLimit
+                                val updatedDailyUsed =
+                                    reported?.dailySwipesCount ?: _quotaStatus.value.dailySwipesCount
+                                val updatedDailyLikes =
+                                    reported?.dailyLikesCount ?: _quotaStatus.value.dailyLikesCount
+                                _quotaStatus.value = _quotaStatus.value.copy(
+                                    isPremium = false,
+                                    dailySwipesLimit = updatedDailyLimit,
+                                    dailySwipesCount = updatedDailyUsed,
+                                    dailyLikesCount = updatedDailyLikes,
+                                    bonusSwipesCount = updatedBonus,
+                                    remainingSwipes = updatedRemaining,
+                                    isLoaded = true
+                                )
+                                if (normalizedAction == "LIKE" || normalizedAction == "SUPER_LIKE") {
+                                    _sentProfileLikeIds.value = _sentProfileLikeIds.value + targetUid
+                                }
+                                syncAdEntitlementState()
+                                onSuccess(
+                                    SwipeActionResult(
+                                        isMutual = false,
+                                        matchId = "",
+                                        isPremium = false,
+                                        dailySwipesLimit = updatedDailyLimit,
+                                        dailySwipesCount = updatedDailyUsed,
+                                        dailyLikesCount = updatedDailyLikes,
+                                        bonusSwipesCount = updatedBonus,
+                                        remainingSwipes = updatedRemaining
+                                    )
+                                )
+                            } else {
+                                _quotaStatus.value = _quotaStatus.value.copy(
+                                    isPremium = false,
+                                    dailySwipesLimit = reported?.dailySwipesLimit ?: _quotaStatus.value.dailySwipesLimit,
+                                    dailySwipesCount = reported?.dailySwipesCount ?: _quotaStatus.value.dailySwipesLimit,
+                                    bonusSwipesCount = reported?.bonusSwipesCount ?: 0,
+                                    remainingSwipes = 0,
+                                    isLoaded = true
+                                )
+                                syncAdEntitlementState()
+                                showLimitPopup(LimitPopupTrigger.SWIPE)
+                                onQuotaBlocked(err)
+                            }
                         } else {
                             onError(err.message ?: "Could not process swipe right now.")
                         }
@@ -513,7 +595,8 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val currentVerification = _rewardedVerificationState.value
-        if (currentVerification is RewardedVerificationState.PendingRetry &&
+        if (purpose != RewardedAdPurpose.SWIPES &&
+            currentVerification is RewardedVerificationState.PendingRetry &&
             currentVerification.purpose == purpose
         ) {
             recheckPendingRewardedSession(onFeedback)
@@ -528,6 +611,43 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         pendingRecheckJob?.cancel()
         pendingRecheckJob = null
         rewardedJob?.cancel()
+
+        // Swipe bonus uses immediate client-side AdMob OnUserEarnedRewardListener without SSV polling.
+        // Security Notice: Client-side rewards are NOT tamper-proof and must NOT be treated as
+        // secure server-verified entitlements.
+        if (purpose == RewardedAdPurpose.SWIPES) {
+            rewardedJob = null
+            _isRewardedFlowBusy.value = true
+            _rewardedVerificationState.value = RewardedVerificationState.AdLoadingOrShowing
+            val rewardGrantedForAd = AtomicBoolean(false)
+
+            adMobManager.showRewardedAd(
+                activity = activity,
+                onRewardEarned = {
+                    if (rewardGrantedForAd.compareAndSet(false, true)) {
+                        viewModelScope.launch {
+                            grantClientSideBonusSwipes(onFeedback)
+                        }
+                    }
+                },
+                onAdNotReady = {
+                    viewModelScope.launch {
+                        _isRewardedFlowBusy.value = false
+                        _rewardedVerificationState.value = RewardedVerificationState.Idle
+                        onFeedback("Ad is loading. Please try again in a few seconds.")
+                    }
+                },
+                onAdDismissedWithoutReward = {
+                    viewModelScope.launch {
+                        _isRewardedFlowBusy.value = false
+                        _rewardedVerificationState.value = RewardedVerificationState.Idle
+                        onFeedback("Watch the full ad to earn +${MonetizationLimits.REWARD_AD_BONUS_AMOUNT} bonus swipes.")
+                    }
+                }
+            )
+            return
+        }
+
         rewardedJob = viewModelScope.launch {
             _isRewardedFlowBusy.value = true
             _rewardedVerificationState.value = RewardedVerificationState.AdLoadingOrShowing
@@ -577,6 +697,30 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
                 }
             )
         }
+    }
+
+    /**
+     * Immediately credits +5 swipes when AdMob's [com.google.android.gms.ads.OnUserEarnedRewardListener]
+     * fires for a completed rewarded ad.
+     *
+     * Security Notice: Client-side rewards are NOT tamper-proof and must NOT be treated as
+     * secure server-verified entitlements.
+     */
+    private fun grantClientSideBonusSwipes(onFeedback: (String) -> Unit) {
+        val bonus = MonetizationLimits.REWARD_AD_BONUS_AMOUNT
+        clientGrantedBonusSwipes += bonus
+        val current = _quotaStatus.value
+        _quotaStatus.value = current.copy(
+            isPremium = false,
+            bonusSwipesCount = current.bonusSwipesCount + bonus,
+            remainingSwipes = current.remainingSwipes.coerceAtLeast(0) + bonus,
+            isLoaded = true
+        )
+        _isRewardedFlowBusy.value = false
+        _rewardedVerificationState.value = RewardedVerificationState.Idle
+        _activeLimitPopup.value = null
+        syncAdEntitlementState()
+        onFeedback("+$bonus bonus swipes added!")
     }
 
     internal suspend fun handleRewardEarnedForSession(
@@ -850,6 +994,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         pendingRecheckJob = null
         inFlightProfileLikes.clear()
         inFlightSwipes.clear()
+        clientGrantedBonusSwipes = 0
         billingCoordinator.bindUser("")
         _entitlementState.value = PremiumEntitlementState()
         _quotaStatus.value = QuotaStatus()

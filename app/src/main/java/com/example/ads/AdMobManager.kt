@@ -15,6 +15,7 @@ import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.OnUserEarnedRewardListener
 import com.google.android.gms.ads.VideoOptions
 import com.google.android.gms.ads.appopen.AppOpenAd
 import com.google.android.gms.ads.interstitial.InterstitialAd
@@ -156,6 +157,28 @@ class AdMobManager private constructor(private val context: Context) {
 
     @Volatile
     private var isShowingFullScreenAd = false
+
+    internal var testRewardedAdLauncher: ((
+        rewardEarnedListener: OnUserEarnedRewardListener,
+        onAdClosed: () -> Unit,
+        onAdFailedToShow: () -> Unit
+    ) -> Unit)? = null
+
+    /**
+     * Builds the official AdMob [OnUserEarnedRewardListener] guarded by a per-ad [AtomicBoolean]
+     * so duplicate SDK callbacks cannot credit multiple rewards for the same ad impression.
+     *
+     * Security Notice: Client-side [OnUserEarnedRewardListener] callbacks are NOT tamper-proof
+     * and must NOT be treated as secure server-verified entitlements.
+     */
+    internal fun buildRewardEarnedListener(
+        rewardCallbackFired: AtomicBoolean,
+        onRewardEarned: () -> Unit
+    ): OnUserEarnedRewardListener = OnUserEarnedRewardListener { _ ->
+        if (rewardCallbackFired.compareAndSet(false, true)) {
+            onRewardEarned()
+        }
+    }
 
     init {
         registerNetworkCallback()
@@ -470,8 +493,27 @@ class AdMobManager private constructor(private val context: Context) {
             onAdNotReady?.invoke()
             return
         }
-        if (activity.isFinishing || activity.isDestroyed) {
+        if (activity.isFinishing || activity.isDestroyed || isShowingFullScreenAd) {
             onAdNotReady?.invoke()
+            return
+        }
+
+        val testLauncher = testRewardedAdLauncher
+        if (testLauncher != null) {
+            val rewardCallbackFired = AtomicBoolean(false)
+            val rewardEarnedListener = buildRewardEarnedListener(rewardCallbackFired, onRewardEarned)
+            isShowingFullScreenAd = true
+            testLauncher(
+                rewardEarnedListener,
+                {
+                    isShowingFullScreenAd = false
+                    if (!rewardCallbackFired.get()) onAdDismissedWithoutReward?.invoke()
+                },
+                {
+                    isShowingFullScreenAd = false
+                    onAdNotReady?.invoke()
+                }
+            )
             return
         }
 
@@ -487,6 +529,7 @@ class AdMobManager private constructor(private val context: Context) {
                     ad.setServerSideVerificationOptions(ssvOptions)
                 }
                 val rewardCallbackFired = AtomicBoolean(false)
+                val rewardEarnedListener = buildRewardEarnedListener(rewardCallbackFired, onRewardEarned)
                 ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                     override fun onAdShowedFullScreenContent() {
                         isShowingFullScreenAd = true
@@ -496,6 +539,7 @@ class AdMobManager private constructor(private val context: Context) {
                         isShowingFullScreenAd = false
                         slotStates[AdSlotType.REWARDED] = AdState.NOT_AVAILABLE
                         updateRewardedUiState()
+                        // Never grant rewards simply because the ad closed without OnUserEarnedRewardListener firing.
                         if (!rewardCallbackFired.get()) onAdDismissedWithoutReward?.invoke()
                         mainHandler.postDelayed({
                             if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
@@ -516,11 +560,7 @@ class AdMobManager private constructor(private val context: Context) {
                 }
 
                 try {
-                    ad.show(activity) {
-                        if (rewardCallbackFired.compareAndSet(false, true)) {
-                            onRewardEarned()
-                        }
-                    }
+                    ad.show(activity, rewardEarnedListener)
                 } catch (e: Exception) {
                     Log.w(TAG, "$LOG_PREFIX Failed to show RewardedAd: ${e.message}")
                     isShowingFullScreenAd = false
@@ -567,7 +607,7 @@ class AdMobManager private constructor(private val context: Context) {
             onAdNotReady?.invoke()
             return
         }
-        if (activity.isFinishing || activity.isDestroyed) {
+        if (activity.isFinishing || activity.isDestroyed || isShowingFullScreenAd) {
             onAdNotReady?.invoke()
             return
         }
@@ -585,6 +625,7 @@ class AdMobManager private constructor(private val context: Context) {
             }
 
             val rewardCallbackFired = AtomicBoolean(false)
+            val rewardEarnedListener = buildRewardEarnedListener(rewardCallbackFired, onRewardEarned)
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdShowedFullScreenContent() {
                     isShowingFullScreenAd = true
@@ -594,6 +635,7 @@ class AdMobManager private constructor(private val context: Context) {
                     isShowingFullScreenAd = false
                     slotStates[AdSlotType.REWARDED_INTERSTITIAL] = AdState.NOT_AVAILABLE
                     updateRewardedUiState()
+                    // Never grant rewards simply because the ad closed without OnUserEarnedRewardListener firing.
                     if (!rewardCallbackFired.get()) onAdDismissedWithoutReward?.invoke()
                     mainHandler.postDelayed({
                         if (showGen == entitlementGeneration && isAdLoadingAllowed()) {
@@ -614,11 +656,7 @@ class AdMobManager private constructor(private val context: Context) {
             }
 
             try {
-                ad.show(activity) {
-                    if (rewardCallbackFired.compareAndSet(false, true)) {
-                        onRewardEarned()
-                    }
-                }
+                ad.show(activity, rewardEarnedListener)
             } catch (e: Exception) {
                 Log.w(TAG, "$LOG_PREFIX Failed to show RewardedInterstitialAd: ${e.message}")
                 isShowingFullScreenAd = false

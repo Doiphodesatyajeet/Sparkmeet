@@ -15,8 +15,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
+import com.example.ads.AdEntitlementStatus
 import com.example.ads.AdMobManager
 import com.example.billing.PlayBillingCoordinator
+import com.google.android.gms.ads.rewarded.RewardItem
 import com.example.data.model.BillingConstants
 import com.example.data.model.LimitPopupTrigger
 import com.example.data.model.PremiumAvatarFrame
@@ -65,6 +67,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w411dp-h915dp-xxhdpi")
@@ -1347,5 +1350,297 @@ class MonetizationSystemTest {
 
         assertEquals(1, recheckClicked)
         assertEquals(0, watchAdClicked)
+    }
+
+    @Test
+    fun premiumViewModel_swipeRewardedAd_grantsFiveSwipesOnceOnlyWhenOnUserEarnedRewardFires() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val adMobManager = AdMobManager.getInstance(app)
+        adMobManager.updateEntitlementStatus(AdEntitlementStatus.FREE)
+        val vm = PremiumViewModel(app)
+        var ssvBackendCalls = 0
+        val client = buildMockClient { req, path, _ ->
+            if (path.contains("RewardedAdSession")) {
+                ssvBackendCalls++
+            }
+            jsonResponse(req, 500, """{"success":false,"error":"Should not call SSV"}""")
+        }
+        vm.monetizationRepository = MonetizationRepository(
+            workerBaseUrl = TEST_WORKER_URL,
+            httpClient = client,
+            idTokenProvider = FirebaseIdTokenProvider { "jwt_free" }
+        )
+        vm.seedStateForTesting(
+            uid = "u_client_reward_1",
+            entitlement = PremiumEntitlementState(userId = "u_client_reward_1", isLoaded = true, isFromCache = false),
+            quotaStatus = QuotaStatus(
+                isPremium = false,
+                dailySwipesLimit = 50,
+                dailySwipesCount = 50,
+                bonusSwipesCount = 0,
+                remainingSwipes = 0,
+                isLoaded = true
+            )
+        )
+        vm.showLimitPopup(LimitPopupTrigger.SWIPE)
+
+        val rewardItem = object : RewardItem {
+            override fun getAmount(): Int = 5
+            override fun getType(): String = "swipes"
+        }
+        val feedback = mutableListOf<String>()
+        try {
+            adMobManager.testRewardedAdLauncher = { listener, onAdClosed, _ ->
+                // Simulate duplicate SDK callback + close on the same ad impression.
+                listener.onUserEarnedReward(rewardItem)
+                listener.onUserEarnedReward(rewardItem)
+                onAdClosed()
+            }
+
+            vm.startRewardedAdForQuota(
+                activity = composeTestRule.activity,
+                adMobManager = adMobManager,
+                purpose = RewardedAdPurpose.SWIPES,
+                onFeedback = { feedback.add(it) }
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(0, ssvBackendCalls)
+            assertEquals(5, vm.quotaStatus.value.bonusSwipesCount)
+            assertEquals(5, vm.quotaStatus.value.remainingSwipes)
+            assertFalse(vm.quotaStatus.value.isSwipeExhausted)
+            assertFalse(vm.isRewardedFlowBusy.value)
+            assertEquals(RewardedVerificationState.Idle, vm.rewardedVerificationState.value)
+            assertNull(vm.activeLimitPopup.value)
+            assertEquals(1, feedback.size)
+            assertTrue(feedback.single().contains("+5 bonus swipes"))
+        } finally {
+            adMobManager.testRewardedAdLauncher = null
+        }
+    }
+
+    @Test
+    fun premiumViewModel_swipeRewardedAd_grantsZeroWhenDismissedFailedOrNotReady() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val adMobManager = AdMobManager.getInstance(app)
+        adMobManager.updateEntitlementStatus(AdEntitlementStatus.FREE)
+        val vm = PremiumViewModel(app)
+        vm.seedStateForTesting(
+            uid = "u_client_reward_zero",
+            entitlement = PremiumEntitlementState(userId = "u_client_reward_zero", isLoaded = true, isFromCache = false),
+            quotaStatus = QuotaStatus(
+                isPremium = false,
+                dailySwipesLimit = 50,
+                dailySwipesCount = 50,
+                bonusSwipesCount = 0,
+                remainingSwipes = 0,
+                isLoaded = true
+            )
+        )
+        vm.showLimitPopup(LimitPopupTrigger.SWIPE)
+
+        val feedback = mutableListOf<String>()
+        try {
+            // 1. Ad closed/dismissed early before OnUserEarnedRewardListener fired.
+            adMobManager.testRewardedAdLauncher = { _, onAdClosed, _ ->
+                onAdClosed()
+            }
+            vm.startRewardedAdForQuota(
+                activity = composeTestRule.activity,
+                adMobManager = adMobManager,
+                purpose = RewardedAdPurpose.SWIPES,
+                onFeedback = { feedback.add(it) }
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(0, vm.quotaStatus.value.remainingSwipes)
+            assertEquals(0, vm.quotaStatus.value.bonusSwipesCount)
+            assertFalse(vm.isRewardedFlowBusy.value)
+            assertEquals(RewardedVerificationState.Idle, vm.rewardedVerificationState.value)
+
+            // 2. Ad failed to show.
+            adMobManager.testRewardedAdLauncher = { _, _, onAdFailedToShow ->
+                onAdFailedToShow()
+            }
+            vm.startRewardedAdForQuota(
+                activity = composeTestRule.activity,
+                adMobManager = adMobManager,
+                purpose = RewardedAdPurpose.SWIPES,
+                onFeedback = { feedback.add(it) }
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(0, vm.quotaStatus.value.remainingSwipes)
+            assertEquals(0, vm.quotaStatus.value.bonusSwipesCount)
+            assertFalse(vm.isRewardedFlowBusy.value)
+            assertEquals(RewardedVerificationState.Idle, vm.rewardedVerificationState.value)
+
+            // 3. Ad failed to load / not ready (no loaded ad in AdMobManager).
+            adMobManager.testRewardedAdLauncher = null
+            vm.startRewardedAdForQuota(
+                activity = composeTestRule.activity,
+                adMobManager = adMobManager,
+                purpose = RewardedAdPurpose.SWIPES,
+                onFeedback = { feedback.add(it) }
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(0, vm.quotaStatus.value.remainingSwipes)
+            assertEquals(0, vm.quotaStatus.value.bonusSwipesCount)
+            assertFalse(vm.isRewardedFlowBusy.value)
+            assertEquals(RewardedVerificationState.Idle, vm.rewardedVerificationState.value)
+        } finally {
+            adMobManager.testRewardedAdLauncher = null
+        }
+
+        // Direct AdMobManager OnUserEarnedRewardListener guard check
+        val fired = AtomicBoolean(false)
+        var calls = 0
+        val listener = adMobManager.buildRewardEarnedListener(fired) { calls++ }
+        val rewardItem = object : RewardItem {
+            override fun getAmount(): Int = 5
+            override fun getType(): String = "swipes"
+        }
+        listener.onUserEarnedReward(rewardItem)
+        listener.onUserEarnedReward(rewardItem)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun premiumViewModel_swipeRewardedAd_consumesFiveSwipesCleanlyAndReopensLimitOnSixth() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val adMobManager = AdMobManager.getInstance(app)
+        adMobManager.updateEntitlementStatus(AdEntitlementStatus.FREE)
+        val vm = PremiumViewModel(app)
+        val client = buildMockClient { req, path, _ ->
+            when (path) {
+                "/api/v1/performSwipeAction" -> jsonResponse(
+                    req,
+                    429,
+                    """
+                    {
+                      "success": false,
+                      "code": "SWIPE_QUOTA_EXCEEDED",
+                      "error": "Daily swipe limit reached.",
+                      "details": {
+                        "quotaType": "SWIPES",
+                        "dailyLimit": 50,
+                        "dailyUsed": 50,
+                        "bonusRemaining": 0,
+                        "remainingSwipes": 0
+                      }
+                    }
+                    """.trimIndent()
+                )
+                "/api/v1/getQuotaStatus" -> jsonResponse(
+                    req,
+                    200,
+                    """
+                    {
+                      "success": true,
+                      "isPremium": false,
+                      "dailySwipesLimit": 50,
+                      "dailySwipesCount": 50,
+                      "bonusSwipesCount": 0,
+                      "remainingSwipes": 0
+                    }
+                    """.trimIndent()
+                )
+                else -> jsonResponse(req, 404, """{"success":false}""")
+            }
+        }
+        vm.monetizationRepository = MonetizationRepository(
+            workerBaseUrl = TEST_WORKER_URL,
+            httpClient = client,
+            idTokenProvider = FirebaseIdTokenProvider { "jwt_free" }
+        )
+        vm.seedStateForTesting(
+            uid = "u_client_swipe_consume",
+            entitlement = PremiumEntitlementState(userId = "u_client_swipe_consume", isLoaded = true, isFromCache = false),
+            quotaStatus = QuotaStatus(
+                isPremium = false,
+                dailySwipesLimit = 50,
+                dailySwipesCount = 50,
+                bonusSwipesCount = 0,
+                remainingSwipes = 0,
+                isLoaded = true
+            )
+        )
+        vm.showLimitPopup(LimitPopupTrigger.SWIPE)
+
+        val rewardItem = object : RewardItem {
+            override fun getAmount(): Int = 5
+            override fun getType(): String = "swipes"
+        }
+        try {
+            adMobManager.testRewardedAdLauncher = { listener, onAdClosed, _ ->
+                listener.onUserEarnedReward(rewardItem)
+                onAdClosed()
+            }
+            vm.startRewardedAdForQuota(
+                activity = composeTestRule.activity,
+                adMobManager = adMobManager,
+                purpose = RewardedAdPurpose.SWIPES,
+                onFeedback = {}
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            adMobManager.testRewardedAdLauncher = null
+        }
+
+        assertEquals(5, vm.quotaStatus.value.remainingSwipes)
+
+        // Swipes 1 & 2 succeed via client-side bonus
+        var swipeSuccessCount = 0
+        repeat(2) { idx ->
+            vm.performDiscoverSwipe(
+                target = UserProfile(userId = "target_$idx", name = "User $idx"),
+                action = "LIKE",
+                onSuccess = { swipeSuccessCount++ }
+            )
+            repeat(20) {
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+                Thread.sleep(5L)
+            }
+        }
+        assertEquals(2, swipeSuccessCount)
+        assertEquals(3, vm.quotaStatus.value.remainingSwipes)
+
+        // Background quota refresh must preserve the remaining 3 client-granted swipes
+        vm.refreshQuotaStatus()
+        repeat(20) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+            Thread.sleep(5L)
+        }
+        assertEquals(3, vm.quotaStatus.value.remainingSwipes)
+        assertNull(vm.activeLimitPopup.value)
+
+        // Swipes 3..5 consume the remaining 3 bonus swipes
+        for (idx in 2..4) {
+            vm.performDiscoverSwipe(
+                target = UserProfile(userId = "target_$idx", name = "User $idx"),
+                action = "PASS",
+                onSuccess = { swipeSuccessCount++ }
+            )
+            repeat(20) {
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+                Thread.sleep(5L)
+            }
+        }
+        assertEquals(5, swipeSuccessCount)
+        assertEquals(0, vm.quotaStatus.value.remainingSwipes)
+        assertTrue(vm.quotaStatus.value.isSwipeExhausted)
+
+        // 6th swipe must block and reopen the swipe limit popup
+        var blockedCount = 0
+        vm.performDiscoverSwipe(
+            target = UserProfile(userId = "target_5", name = "User 5"),
+            action = "LIKE",
+            onSuccess = { swipeSuccessCount++ },
+            onQuotaBlocked = { blockedCount++ }
+        )
+        assertEquals(5, swipeSuccessCount)
+        assertEquals(1, blockedCount)
+        assertEquals(LimitPopupTrigger.SWIPE, vm.activeLimitPopup.value)
     }
 }
