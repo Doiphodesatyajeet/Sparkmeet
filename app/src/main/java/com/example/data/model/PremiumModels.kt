@@ -90,6 +90,15 @@ enum class AdEntitlementState {
 }
 
 @Keep
+enum class EntitlementResolutionState {
+    UNKNOWN,
+    LOADING,
+    RESOLVED_FREE,
+    RESOLVED_PREMIUM,
+    ERROR
+}
+
+@Keep
 data class PremiumEntitlementState(
     val userId: String = "",
     val isPremiumFlag: Boolean = false,
@@ -247,7 +256,8 @@ data class SendMessageSecureResult(
     val dailyMessagesLimit: Int = MonetizationLimits.FREE_DAILY_MESSAGE_LIMIT,
     val dailyMessagesSentCount: Int = 0,
     val bonusMessagesCount: Int = 0,
-    val remainingMessages: Int = MonetizationLimits.FREE_DAILY_MESSAGE_LIMIT
+    val remainingMessages: Int = MonetizationLimits.FREE_DAILY_MESSAGE_LIMIT,
+    val duplicate: Boolean = false
 )
 
 @Keep

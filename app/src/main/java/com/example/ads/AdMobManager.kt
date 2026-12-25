@@ -188,6 +188,10 @@ class AdMobManager private constructor(private val context: Context) {
 
     fun currentEntitlementStatus(): AdEntitlementStatus = entitlementStatus
 
+    internal fun slotStateForTesting(slot: AdSlotType): AdState = slotStates[slot] ?: AdState.NOT_AVAILABLE
+
+    internal fun isSdkInitializedForTesting(): Boolean = isInitialized
+
     fun initialize() {
         if (!isAdLoadingAllowed()) return
         initMobileAds()
@@ -265,9 +269,7 @@ class AdMobManager private constructor(private val context: Context) {
         when (status) {
             AdEntitlementStatus.PREMIUM,
             AdEntitlementStatus.UNRESOLVED -> {
-                if (statusChanged) {
-                    destroyAllAds()
-                }
+                destroyAllAds()
             }
             AdEntitlementStatus.FREE -> {
                 if (!isInitialized) {
@@ -279,6 +281,7 @@ class AdMobManager private constructor(private val context: Context) {
         }
     }
 
+    @Deprecated("Use updateEntitlementStatus with explicitly verified AdEntitlementStatus")
     fun updatePremiumStatus(isPremium: Boolean) {
         updateEntitlementStatus(if (isPremium) AdEntitlementStatus.PREMIUM else AdEntitlementStatus.FREE)
     }
@@ -369,6 +372,7 @@ class AdMobManager private constructor(private val context: Context) {
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isRewardedLoading.set(false)
                             return
                         }
                         rewardedAd = ad
@@ -381,6 +385,7 @@ class AdMobManager private constructor(private val context: Context) {
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isRewardedLoading.set(false)
                             return
                         }
                         rewardedAd = null
@@ -432,6 +437,7 @@ class AdMobManager private constructor(private val context: Context) {
                 object : RewardedInterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedInterstitialAd) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isRewardedInterstitialLoading.set(false)
                             return
                         }
                         rewardedInterstitialAd = ad
@@ -444,6 +450,7 @@ class AdMobManager private constructor(private val context: Context) {
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isRewardedInterstitialLoading.set(false)
                             return
                         }
                         rewardedInterstitialAd = null
@@ -708,6 +715,7 @@ class AdMobManager private constructor(private val context: Context) {
                 object : InterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: InterstitialAd) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isInterstitialLoading.set(false)
                             return
                         }
                         interstitialAd = ad
@@ -719,6 +727,7 @@ class AdMobManager private constructor(private val context: Context) {
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isInterstitialLoading.set(false)
                             return
                         }
                         interstitialAd = null
@@ -757,8 +766,11 @@ class AdMobManager private constructor(private val context: Context) {
     }
 
     fun showInterstitialAd(activity: Activity) {
-        if (!isAdLoadingAllowed() || isShowingFullScreenAd) return
-        if (activity.isFinishing || activity.isDestroyed) return
+        if (!isAdLoadingAllowed()) {
+            destroyAllAds()
+            return
+        }
+        if (isShowingFullScreenAd || activity.isFinishing || activity.isDestroyed) return
 
         val currentTime = System.currentTimeMillis()
         if (currentTime - lastInterstitialShowTime < INTERSTITIAL_COOLDOWN_MS) return
@@ -820,6 +832,7 @@ class AdMobManager private constructor(private val context: Context) {
                 object : AppOpenAd.AppOpenAdLoadCallback() {
                     override fun onAdLoaded(ad: AppOpenAd) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isAppOpenLoading.set(false)
                             return
                         }
                         appOpenAd = ad
@@ -831,6 +844,7 @@ class AdMobManager private constructor(private val context: Context) {
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         if (loadGen != entitlementGeneration || !isAdLoadingAllowed()) {
+                            isAppOpenLoading.set(false)
                             return
                         }
                         appOpenAd = null
@@ -857,7 +871,11 @@ class AdMobManager private constructor(private val context: Context) {
     }
 
     fun showAppOpenAdIfAvailable(activity: Activity, isAuthOrOnboarding: Boolean = false) {
-        if (!isAdLoadingAllowed() || isAuthOrOnboarding || isShowingFullScreenAd) return
+        if (!isAdLoadingAllowed()) {
+            destroyAllAds()
+            return
+        }
+        if (isAuthOrOnboarding || isShowingFullScreenAd) return
         if (activity.isFinishing || activity.isDestroyed) return
 
         val lastShownTime = sharedPrefs.getLong(KEY_LAST_APP_OPEN_AD_TIME, 0L)

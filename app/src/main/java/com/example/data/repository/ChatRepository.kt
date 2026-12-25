@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.data.local.SparkDatabase
-import com.example.data.model.AppNotification
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConversationSummary
 import com.example.data.model.MessageType
@@ -40,6 +39,8 @@ class ChatRepository(
     companion object {
         private const val TAG = "ChatRepository"
     }
+
+    internal var mutualConnectionOverride: (suspend (String, String) -> Boolean)? = null
 
     data class RawConversation(
         val conversationId: String,
@@ -121,6 +122,7 @@ class ChatRepository(
 
     suspend fun hasMutualConnection(myUid: String, partnerUid: String): Boolean {
         if (myUid.isBlank() || partnerUid.isBlank() || myUid == partnerUid) return false
+        mutualConnectionOverride?.let { return it(myUid, partnerUid) }
         val pairId = canonicalPairId(myUid, partnerUid)
         val hasConn = runCatching {
             firestore.collection("connections").document(pairId).get().await().exists()
@@ -162,6 +164,7 @@ class ChatRepository(
         sender: UserProfile,
         receiverId: String,
         text: String,
+        clientMessageId: String? = null,
         onQuotaResult: (SendMessageSecureResult) -> Unit = {}
     ): Result<Unit> {
         val clean = text.trim()
@@ -172,6 +175,7 @@ class ChatRepository(
             text = clean,
             mediaUrl = null,
             type = MessageType.TEXT,
+            clientMessageId = clientMessageId,
             onQuotaResult = onQuotaResult
         )
     }
@@ -181,6 +185,7 @@ class ChatRepository(
         receiverId: String,
         imageUri: Uri,
         caption: String = "",
+        clientMessageId: String? = null,
         onQuotaResult: (SendMessageSecureResult) -> Unit = {}
     ): Result<Unit> {
         val convId = canonicalPairId(sender.userId, receiverId)
@@ -200,6 +205,7 @@ class ChatRepository(
             text = caption.trim().ifBlank { "Sent a photo" },
             mediaUrl = uploadedUrl,
             type = MessageType.IMAGE,
+            clientMessageId = clientMessageId,
             onQuotaResult = onQuotaResult
         )
     }
@@ -210,6 +216,7 @@ class ChatRepository(
         text: String,
         mediaUrl: String?,
         type: MessageType,
+        clientMessageId: String? = null,
         onQuotaResult: (SendMessageSecureResult) -> Unit
     ): Result<Unit> {
         return try {
@@ -220,7 +227,8 @@ class ChatRepository(
                 targetUserId = receiverId,
                 text = text,
                 type = type.name,
-                mediaUrl = mediaUrl
+                mediaUrl = mediaUrl,
+                clientMessageId = clientMessageId
             )
             result.fold(
                 onSuccess = { sendResult ->

@@ -23,6 +23,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -143,12 +144,16 @@ class MonetizationRepository(
         targetUserId: String,
         text: String,
         type: String = "TEXT",
-        mediaUrl: String? = null
+        mediaUrl: String? = null,
+        clientMessageId: String? = null
     ): Result<SendMessageSecureResult> = withContext(ioDispatcher) {
         val cleanTarget = targetUserId.trim()
         val cleanText = text.trim()
         val normalizedType = type.trim().uppercase()
         val cleanMediaUrl = mediaUrl?.trim().orEmpty()
+        val effectiveClientMessageId = clientMessageId?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "cmsg_${UUID.randomUUID().toString().replace("-", "")}"
 
         if (cleanTarget.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Invalid target user ID."))
@@ -172,6 +177,7 @@ class MonetizationRepository(
             put("targetUserId", cleanTarget)
             put("text", cleanText)
             put("type", normalizedType)
+            put("clientMessageId", effectiveClientMessageId)
             if (cleanMediaUrl.isNotEmpty()) {
                 put("mediaUrl", cleanMediaUrl)
             }
@@ -188,7 +194,8 @@ class MonetizationRepository(
                 ),
                 dailyMessagesSentCount = json.optInt("dailyMessagesSentCount", 0),
                 bonusMessagesCount = json.optInt("bonusMessagesCount", 0),
-                remainingMessages = json.optInt("remainingMessages", 0)
+                remainingMessages = json.optInt("remainingMessages", 0),
+                duplicate = json.optBoolean("duplicate", false)
             )
         }
     }

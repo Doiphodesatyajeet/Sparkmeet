@@ -348,6 +348,7 @@ service cloud.firestore {
     function hasActivePremium(userId) {
       return isAuthenticated() &&
         exists(/databases/$(database)/documents/users/$(userId)) &&
+        isUserDocActive(get(/databases/$(database)/documents/users/$(userId)).data) &&
         (
           get(/databases/$(database)/documents/users/$(userId)).data.get('isPremium', false) == true ||
           get(/databases/$(database)/documents/users/$(userId)).data.get('premiumStatus', false) == true

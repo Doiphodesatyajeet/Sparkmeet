@@ -17,6 +17,9 @@ import {
   resolveVerifiedPremiumState,
 } from "./entitlement.js";
 
+const MAX_CHAT_TX_ATTEMPTS = 4;
+const CLIENT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{8,80}$/;
+
 function canonicalPairId(uidA, uidB) {
   return uidA < uidB ? `${uidA}_${uidB}` : `${uidB}_${uidA}`;
 }
@@ -34,48 +37,63 @@ function isValidHttpsUrl(url) {
   }
 }
 
-export async function handleSendChatMessageSecure(env, authUser, body) {
-  const callerUid = authUser.uid;
-  const targetUserId = typeof body?.targetUserId === "string" ? body.targetUserId.trim() : "";
-  const text = typeof body?.text === "string" ? body.text.trim() : "";
-  const type = typeof body?.type === "string" ? body.type.trim().toUpperCase() : "TEXT";
-  const mediaUrl = typeof body?.mediaUrl === "string" ? body.mediaUrl.trim() : "";
-
-  if (!targetUserId || targetUserId === callerUid) {
-    throw new Error("Invalid target user ID.");
+function isRetryableTransactionConflict(err) {
+  if (!err || typeof err !== "object") return false;
+  if (err.statusCode === 409) return true;
+  if (typeof err.firestoreStatus === "string" && err.firestoreStatus.toUpperCase() === "ABORTED") {
+    return true;
   }
-
-  await enforceDistributedRateLimit(env, "chat", callerUid, 30, 60000);
-
-  if (!["TEXT", "IMAGE"].includes(type)) {
-    throw new Error(`Invalid message type '${type}'. Only TEXT and IMAGE are supported.`);
+  if (typeof err.code === "string" && err.code.toUpperCase() === "ABORTED") {
+    return true;
   }
+  const msg = typeof err.message === "string" ? err.message : "";
+  return /\bHTTP\s*409\b|\bABORTED\b/i.test(msg);
+}
 
-  if (type === "TEXT" && !text) {
-    throw new Error("Message text is required.");
-  }
+function buildDeterministicMessageId(callerUid, clientMessageId) {
+  const safeUid = String(callerUid).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+  return `cm_${safeUid}_${clientMessageId}`;
+}
 
-  if (type === "IMAGE" && !mediaUrl) {
-    throw new Error("Media URL is required for image messages.");
-  }
-
-  if (!text && !mediaUrl) {
-    throw new Error("Message text or mediaUrl is required.");
-  }
-
-  if (text.length > 5000) {
-    throw new Error("Message exceeds 5,000 character limit.");
-  }
-
-  if (mediaUrl && !isValidHttpsUrl(mediaUrl)) {
-    throw new Error("Invalid or insecure media URL.");
-  }
-
-  const convId = canonicalPairId(callerUid, targetUserId);
+async function executeChatTransactionAttempt(env, {
+  callerUid,
+  targetUserId,
+  text,
+  type,
+  mediaUrl,
+  convId,
+  cleanClientMessageId,
+}) {
   const tx = await beginTransaction(env);
+  const deterministicMsgId = cleanClientMessageId
+    ? buildDeterministicMessageId(callerUid, cleanClientMessageId)
+    : null;
 
-  // 1. Validate caller status
-  const callerUserDoc = await getDocument(env, `users/${callerUid}`, tx);
+  // 1. Validate caller, target, blocks, active match/connection, and optional idempotent message inside tx
+  const [
+    callerUserDoc,
+    targetUserDoc,
+    hiddenDocA,
+    hiddenDocB,
+    blockDocA,
+    blockDocB,
+    matchDoc,
+    connDoc,
+    existingIdempotentDoc,
+  ] = await Promise.all([
+    getDocument(env, `users/${callerUid}`, tx),
+    getDocument(env, `users/${targetUserId}`, tx),
+    getDocument(env, `users/${callerUid}/hiddenUsers/${targetUserId}`, tx),
+    getDocument(env, `users/${targetUserId}/hiddenUsers/${callerUid}`, tx),
+    getDocument(env, `blocks/${callerUid}_${targetUserId}`, tx),
+    getDocument(env, `blocks/${targetUserId}_${callerUid}`, tx),
+    getDocument(env, `matches/${convId}`, tx),
+    getDocument(env, `connections/${convId}`, tx),
+    deterministicMsgId
+      ? getDocument(env, `conversations/${convId}/messages/${deterministicMsgId}`, tx)
+      : Promise.resolve(null),
+  ]);
+
   if (!callerUserDoc?.data) {
     throw new Error("Caller profile not found.");
   }
@@ -84,31 +102,50 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
     throw new Error("Account is banned or suspended.");
   }
 
-  // 2. Validate target status
-  const targetUserDoc = await getDocument(env, `users/${targetUserId}`, tx);
   if (!targetUserDoc?.data) {
     throw new Error("Target user profile not found.");
   }
+  if (targetUserDoc.data.isBanned || targetUserDoc.data.isSuspended) {
+    throw new Error("Target user account is unavailable.");
+  }
 
-  // 3. Block validation
-  const blockDocA = await getDocument(env, `users/${callerUid}/hiddenUsers/${targetUserId}`, tx);
-  const blockDocB = await getDocument(env, `users/${targetUserId}/hiddenUsers/${callerUid}`, tx);
-  if (blockDocA || blockDocB) {
+  if (hiddenDocA || hiddenDocB || blockDocA || blockDocB) {
     throw new Error("Cannot message a blocked user.");
   }
 
-  // 4. Server-side active match / connection authorization check
-  const matchDoc = await getDocument(env, `matches/${convId}`, tx);
-  const connDoc = await getDocument(env, `connections/${convId}`, tx);
   if (!matchDoc?.data && !connDoc?.data) {
     throw new Error("Cannot message without an active match or connection.");
   }
 
-  // 5. Verified active Premium & atomic message quota check
   const now = Date.now();
   const entitlement = await resolveVerifiedPremiumState(env, callerUid, callerData, tx, now);
   const callerUsageDoc = await getDocument(env, `users/${callerUid}/usage/current`, tx);
   const effectiveUsage = computeEffectiveUsage(callerUsageDoc?.data || {}, now);
+
+  // Idempotent duplicate check: never deduct quota, increment unreadCounts, create notifications, or send FCM again.
+  if (deterministicMsgId && existingIdempotentDoc?.data) {
+    if (existingIdempotentDoc.data.senderId && existingIdempotentDoc.data.senderId !== callerUid) {
+      throw new Error("Message identifier belongs to another sender.");
+    }
+    const currentRemainingMessages = entitlement.isPremium
+      ? -1
+      : Math.max(0, FREE_DAILY_MESSAGE_LIMIT - effectiveUsage.dailyMessagesSentCount) +
+        effectiveUsage.bonusMessagesCount;
+    return {
+      response: {
+        success: true,
+        duplicate: true,
+        messageId: deterministicMsgId,
+        conversationId: convId,
+        isPremium: entitlement.isPremium,
+        dailyMessagesLimit: FREE_DAILY_MESSAGE_LIMIT,
+        dailyMessagesSentCount: effectiveUsage.dailyMessagesSentCount,
+        bonusMessagesCount: effectiveUsage.bonusMessagesCount,
+        remainingMessages: currentRemainingMessages,
+      },
+      fcmPayload: null,
+    };
+  }
 
   let dailyMessages = effectiveUsage.dailyMessagesSentCount;
   let bonusMessages = effectiveUsage.bonusMessagesCount;
@@ -153,8 +190,11 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
       (typeof existingUnread[targetUserId] === "number" ? existingUnread[targetUserId] : 0) + 1,
   };
 
-  const messageId = `msg_${now}_${Math.random().toString(36).slice(2, 9)}`;
-  const notifId = `msgnotif_${now}_${Math.random().toString(36).slice(2, 9)}`;
+  const messageId =
+    deterministicMsgId || `msg_${now}_${Math.random().toString(36).slice(2, 9)}`;
+  const notifId = deterministicMsgId
+    ? `msgnotif_${deterministicMsgId}`
+    : `msgnotif_${now}_${Math.random().toString(36).slice(2, 9)}`;
   const displaySnippet = type === "IMAGE" ? "Sent a photo" : text;
   const senderDisplayName =
     (typeof callerData.name === "string" && callerData.name.trim()) ||
@@ -189,6 +229,9 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
     createdAt: now,
     timestamp: now,
   };
+  if (cleanClientMessageId) {
+    messageDoc.clientMessageId = cleanClientMessageId;
+  }
 
   const conversationWrite = {
     conversationId: convId,
@@ -240,29 +283,109 @@ export async function handleSendChatMessageSecure(env, authUser, body) {
 
   await commitWrites(env, writes, tx);
 
-  // Send FCM notification
   const targetFcmToken = targetUserDoc.data.fcmToken || "";
-  if (targetFcmToken) {
-    sendFcmNotification(env, {
-      token: targetFcmToken,
-      title: senderDisplayName,
-      body: displaySnippet,
-      data: {
-        type: "MESSAGE",
-        conversationId: convId,
-        senderId: callerUid,
-      },
-    }).catch(() => {});
-  }
+  const fcmPayload = targetFcmToken
+    ? {
+        token: targetFcmToken,
+        title: senderDisplayName,
+        body: displaySnippet,
+        data: {
+          type: "MESSAGE",
+          conversationId: convId,
+          senderId: callerUid,
+        },
+      }
+    : null;
 
   return {
-    success: true,
-    messageId,
-    conversationId: convId,
-    isPremium: entitlement.isPremium,
-    dailyMessagesLimit: FREE_DAILY_MESSAGE_LIMIT,
-    dailyMessagesSentCount: dailyMessages,
-    bonusMessagesCount: bonusMessages,
-    remainingMessages,
+    response: {
+      success: true,
+      duplicate: false,
+      messageId,
+      conversationId: convId,
+      isPremium: entitlement.isPremium,
+      dailyMessagesLimit: FREE_DAILY_MESSAGE_LIMIT,
+      dailyMessagesSentCount: dailyMessages,
+      bonusMessagesCount: bonusMessages,
+      remainingMessages,
+    },
+    fcmPayload,
   };
+}
+
+export async function handleSendChatMessageSecure(env, authUser, body) {
+  const callerUid = authUser.uid;
+  const targetUserId = typeof body?.targetUserId === "string" ? body.targetUserId.trim() : "";
+  const text = typeof body?.text === "string" ? body.text.trim() : "";
+  const type = typeof body?.type === "string" ? body.type.trim().toUpperCase() : "TEXT";
+  const mediaUrl = typeof body?.mediaUrl === "string" ? body.mediaUrl.trim() : "";
+  const rawClientMessageId = body?.clientMessageId;
+
+  let cleanClientMessageId = "";
+  if (rawClientMessageId !== undefined && rawClientMessageId !== null && String(rawClientMessageId).trim() !== "") {
+    cleanClientMessageId = String(rawClientMessageId).trim();
+    if (!CLIENT_MESSAGE_ID_PATTERN.test(cleanClientMessageId)) {
+      throw new Error("Invalid clientMessageId format.");
+    }
+  }
+
+  if (!targetUserId || targetUserId === callerUid) {
+    throw new Error("Invalid target user ID.");
+  }
+
+  await enforceDistributedRateLimit(env, "chat", callerUid, 30, 60000);
+
+  if (!["TEXT", "IMAGE"].includes(type)) {
+    throw new Error(`Invalid message type '${type}'. Only TEXT and IMAGE are supported.`);
+  }
+
+  if (type === "TEXT" && !text) {
+    throw new Error("Message text is required.");
+  }
+
+  if (type === "IMAGE" && !mediaUrl) {
+    throw new Error("Media URL is required for image messages.");
+  }
+
+  if (!text && !mediaUrl) {
+    throw new Error("Message text or mediaUrl is required.");
+  }
+
+  if (text.length > 5000) {
+    throw new Error("Message exceeds 5,000 character limit.");
+  }
+
+  if (mediaUrl && !isValidHttpsUrl(mediaUrl)) {
+    throw new Error("Invalid or insecure media URL.");
+  }
+
+  const convId = canonicalPairId(callerUid, targetUserId);
+  let lastConflictErr = null;
+
+  for (let attempt = 1; attempt <= MAX_CHAT_TX_ATTEMPTS; attempt++) {
+    try {
+      const result = await executeChatTransactionAttempt(env, {
+        callerUid,
+        targetUserId,
+        text,
+        type,
+        mediaUrl,
+        convId,
+        cleanClientMessageId,
+      });
+      if (result.fcmPayload) {
+        sendFcmNotification(env, result.fcmPayload).catch(() => {});
+      }
+      return result.response;
+    } catch (err) {
+      if (isRetryableTransactionConflict(err) && attempt < MAX_CHAT_TX_ATTEMPTS) {
+        lastConflictErr = err;
+        await new Promise((resolve) => setTimeout(resolve, 15 * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastConflictErr || new Error("Chat transaction failed due to concurrent modification.");
 }

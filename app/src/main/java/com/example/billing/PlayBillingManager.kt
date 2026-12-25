@@ -82,7 +82,8 @@ class PlayBillingCoordinator(
     private val gateway: BillingGateway,
     private val verifier: SubscriptionVerifier,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-    private val onEntitlementUpdated: suspend () -> Unit = {}
+    private val onEntitlementUpdated: suspend () -> Unit = {},
+    private val onVerifiedSubscriptionActivated: suspend (SubscriptionVerificationResult) -> Unit = {}
 ) {
     private val _planOptions = MutableStateFlow(defaultPlanOptions())
     val planOptions: StateFlow<List<PremiumPlanOption>> = _planOptions.asStateFlow()
@@ -204,6 +205,7 @@ class PlayBillingCoordinator(
         }
 
         var verifiedCount = 0
+        var bestVerified: SubscriptionVerificationResult? = null
         var lastError: String? = null
         val purchasedItems = matchingPurchases.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
 
@@ -219,6 +221,9 @@ class PlayBillingCoordinator(
                             gateway.acknowledgeIfNeeded(purchase.purchaseToken)
                         }
                         verifiedCount += 1
+                        if (bestVerified == null || verified.expiryTimeMs > bestVerified!!.expiryTimeMs) {
+                            bestVerified = verified
+                        }
                     } else {
                         lastError = "Subscription has expired or is no longer active."
                     }
@@ -229,6 +234,9 @@ class PlayBillingCoordinator(
             )
         }
 
+        if (verifiedCount > 0 && bestVerified != null) {
+            onVerifiedSubscriptionActivated(bestVerified!!)
+        }
         onEntitlementUpdated()
 
         return if (verifiedCount > 0) {
@@ -268,6 +276,7 @@ class PlayBillingCoordinator(
                             result.fold(
                                 onSuccess = { verified ->
                                     if (verified.isActive) {
+                                        onVerifiedSubscriptionActivated(verified)
                                         if (!purchase.isAcknowledged) {
                                             gateway.acknowledgeIfNeeded(purchase.purchaseToken)
                                         }

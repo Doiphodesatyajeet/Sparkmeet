@@ -14,6 +14,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import com.example.ads.AdEntitlementStatus
 import com.example.ads.AdMobManager
+import com.example.ads.AdSlotType
+import com.example.ads.AdState
 import com.example.ads.AdaptiveBannerAdView
 import com.example.ads.NativeAdCardView
 import com.example.ads.RewardedAdState
@@ -553,5 +555,74 @@ class P1SecurityHardeningTest {
             refreshed = PremiumEntitlementState(userId = "u_cancel", isLoaded = true, isFromCache = false)
         ) { staleCallbackFired = true }
         assertFalse(staleCallbackFired)
+    }
+
+    @Test
+    fun adMobManager_blocksAllSixAdFormatsWhenUnresolvedOrPremium() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val adMobManager = AdMobManager.getInstance(context)
+        val previousStatus = adMobManager.currentEntitlementStatus()
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).create().get()
+
+        try {
+            listOf(AdEntitlementStatus.UNRESOLVED, AdEntitlementStatus.PREMIUM).forEach { blockedStatus ->
+                adMobManager.updateEntitlementStatus(blockedStatus)
+                assertFalse(adMobManager.isAdLoadingAllowed())
+
+                // 1. Banner (gated via isAdLoadingAllowed inside AdaptiveBannerAdView)
+                assertEquals(AdState.NOT_AVAILABLE, adMobManager.slotStateForTesting(AdSlotType.BANNER))
+
+                // 2. Native
+                var nativeLoaded = false
+                var nativeFailed = false
+                adMobManager.loadNativeAd(
+                    onAdLoaded = { nativeLoaded = true },
+                    onAdFailed = { nativeFailed = true }
+                )
+                assertFalse(nativeLoaded)
+                assertTrue(nativeFailed)
+
+                // 3. Interstitial (preload, direct show, and social-transition counter)
+                adMobManager.preloadInterstitialAd()
+                assertEquals(AdState.NOT_AVAILABLE, adMobManager.slotStateForTesting(AdSlotType.INTERSTITIAL))
+                assertFalse(adMobManager.isInterstitialAdValid())
+                repeat(6) { adMobManager.onSocialTransition(activity) }
+                adMobManager.showInterstitialAd(activity)
+                assertEquals(AdState.NOT_AVAILABLE, adMobManager.slotStateForTesting(AdSlotType.INTERSTITIAL))
+
+                // 4. Rewarded
+                adMobManager.preloadRewardedAd()
+                assertEquals(AdState.NOT_AVAILABLE, adMobManager.slotStateForTesting(AdSlotType.REWARDED))
+                assertFalse(adMobManager.isRewardedAdValid())
+                var rewardedNotReady = false
+                adMobManager.showRewardedAd(
+                    activity = activity,
+                    onRewardEarned = { error("Rewarded ad must never earn under $blockedStatus") },
+                    onAdNotReady = { rewardedNotReady = true }
+                )
+                assertTrue(rewardedNotReady)
+
+                // 5. Rewarded Interstitial
+                adMobManager.preloadRewardedInterstitialAd()
+                assertEquals(AdState.NOT_AVAILABLE, adMobManager.slotStateForTesting(AdSlotType.REWARDED_INTERSTITIAL))
+                assertFalse(adMobManager.isRewardedInterstitialAdValid())
+                var rewardedIntNotReady = false
+                adMobManager.showRewardedInterstitialAd(
+                    activity = activity,
+                    onRewardEarned = { error("Rewarded interstitial must never earn under $blockedStatus") },
+                    onAdNotReady = { rewardedIntNotReady = true }
+                )
+                assertTrue(rewardedIntNotReady)
+
+                // 6. App Open
+                adMobManager.preloadAppOpenAd()
+                assertEquals(AdState.NOT_AVAILABLE, adMobManager.slotStateForTesting(AdSlotType.APP_OPEN))
+                assertFalse(adMobManager.isAppOpenAdValid())
+                adMobManager.showAppOpenAdIfAvailable(activity, isAuthOrOnboarding = false)
+                assertEquals(AdState.NOT_AVAILABLE, adMobManager.slotStateForTesting(AdSlotType.APP_OPEN))
+            }
+        } finally {
+            adMobManager.updateEntitlementStatus(previousStatus)
+        }
     }
 }

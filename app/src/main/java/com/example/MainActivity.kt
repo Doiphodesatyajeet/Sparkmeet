@@ -126,10 +126,12 @@ class MainActivity : ComponentActivity() {
             val activeMessages by messagingViewModel.activeMessages.collectAsStateWithLifecycle()
             val isPartnerTyping by messagingViewModel.isPartnerTyping.collectAsStateWithLifecycle()
             val isSendingMedia by messagingViewModel.isSendingMedia.collectAsStateWithLifecycle()
+            val isSendingText by messagingViewModel.isSendingText.collectAsStateWithLifecycle()
             val chatAccessDenied by messagingViewModel.chatAccessDenied.collectAsStateWithLifecycle()
             val coroutineScope = rememberCoroutineScope()
 
             val premiumEntitlement by premiumViewModel.entitlementState.collectAsStateWithLifecycle()
+            val entitlementResolutionState by premiumViewModel.entitlementResolutionState.collectAsStateWithLifecycle()
             val adEntitlementState by premiumViewModel.adEntitlementState.collectAsStateWithLifecycle()
             val premiumPlans by premiumViewModel.planOptions.collectAsStateWithLifecycle()
             val purchaseFlowState by premiumViewModel.purchaseState.collectAsStateWithLifecycle()
@@ -143,12 +145,16 @@ class MainActivity : ComponentActivity() {
             val selectedPremiumTheme by sessionViewModel.premiumThemeStyle.collectAsStateWithLifecycle()
             val selectedAvatarFrame by sessionViewModel.premiumAvatarFrame.collectAsStateWithLifecycle()
             val selectedProfileDecoration by sessionViewModel.premiumProfileDecoration.collectAsStateWithLifecycle()
-            val isEffectivePremium = premiumEntitlement.isActive
-            val canShowAds = isAuthenticated && adEntitlementState == AdEntitlementState.FREE
+            val isEffectivePremium by premiumViewModel.isPremiumActiveFlow.collectAsStateWithLifecycle()
+            val canShowAds = isAuthenticated &&
+                entitlementResolutionState == com.example.data.model.EntitlementResolutionState.RESOLVED_FREE &&
+                adEntitlementState == AdEntitlementState.FREE
             val resolvedAdMobStatus = when {
                 !isAuthenticated -> AdEntitlementStatus.UNRESOLVED
-                adEntitlementState == AdEntitlementState.PREMIUM -> AdEntitlementStatus.PREMIUM
-                adEntitlementState == AdEntitlementState.FREE -> AdEntitlementStatus.FREE
+                entitlementResolutionState == com.example.data.model.EntitlementResolutionState.RESOLVED_PREMIUM ->
+                    AdEntitlementStatus.PREMIUM
+                entitlementResolutionState == com.example.data.model.EntitlementResolutionState.RESOLVED_FREE ->
+                    AdEntitlementStatus.FREE
                 else -> AdEntitlementStatus.UNRESOLVED
             }
             val effectiveCustomization = PremiumCustomizationResolver.resolve(
@@ -181,9 +187,9 @@ class MainActivity : ComponentActivity() {
                 socialViewModel.updateViewerPreference(currentUser.interestedIn)
             }
 
-            LaunchedEffect(resolvedAdMobStatus, currentUser.isFullyCompleted) {
+            LaunchedEffect(isAuthenticated, resolvedAdMobStatus, currentUser.isFullyCompleted) {
                 adMobManager.updateEntitlementStatus(resolvedAdMobStatus)
-                if (resolvedAdMobStatus == AdEntitlementStatus.FREE && currentUser.isFullyCompleted) {
+                if (isAuthenticated && resolvedAdMobStatus == AdEntitlementStatus.FREE && currentUser.isFullyCompleted) {
                     adMobManager.preloadSecondaryRewardedAd()
                 }
             }
@@ -676,6 +682,18 @@ class MainActivity : ComponentActivity() {
                                     onUpgradePrompt = if (!isEffectivePremium) {
                                         { premiumViewModel.showLimitPopup(LimitPopupTrigger.CHAT) }
                                     } else null,
+                                    isSendingText = isSendingText,
+                                    onSendTextWithResult = { text, onSent ->
+                                        messagingViewModel.sendText(
+                                            sender = currentUser,
+                                            partnerUid = partnerId,
+                                            text = text,
+                                            onQuotaUpdated = { res -> premiumViewModel.updateQuotaFromChatSend(res) },
+                                            onQuotaExhausted = { err -> premiumViewModel.markChatQuotaExhausted(err) },
+                                            onSuccess = onSent,
+                                            onError = { err -> sessionViewModel.showMessage(err) }
+                                        )
+                                    },
                                     onTypingChanged = { typing ->
                                         messagingViewModel.setTyping(currentUser.userId, typing)
                                     },
@@ -1131,8 +1149,13 @@ class MainActivity : ComponentActivity() {
             adManager.updateEntitlementStatus(AdEntitlementStatus.UNRESOLVED)
             return
         }
-        if (premiumViewModel.adEntitlementState.value == AdEntitlementState.PREMIUM) {
+        if (premiumViewModel.entitlementResolutionState.value ==
+            com.example.data.model.EntitlementResolutionState.RESOLVED_PREMIUM
+        ) {
             adManager.updateEntitlementStatus(AdEntitlementStatus.PREMIUM)
+        } else {
+            // Keep fail-closed UNRESOLVED while fresh resume verification is in flight.
+            adManager.updateEntitlementStatus(AdEntitlementStatus.UNRESOLVED)
         }
         // Never show an App Open Ad synchronously before async server entitlement verification completes.
         premiumViewModel.verifyEntitlementOnResume { confirmedAdState ->
@@ -1145,10 +1168,11 @@ class MainActivity : ComponentActivity() {
             }
             val resumeIsAuthOrSetup =
                 !sessionViewModel.isAuthenticated.value || !sessionViewModel.currentUser.value.isFullyCompleted
-            val mappedStatus = when (confirmedAdState) {
-                AdEntitlementState.PREMIUM -> AdEntitlementStatus.PREMIUM
-                AdEntitlementState.FREE -> AdEntitlementStatus.FREE
-                AdEntitlementState.UNRESOLVED -> AdEntitlementStatus.UNRESOLVED
+            val mappedStatus = when {
+                !sessionViewModel.isAuthenticated.value -> AdEntitlementStatus.UNRESOLVED
+                confirmedAdState == AdEntitlementState.PREMIUM -> AdEntitlementStatus.PREMIUM
+                confirmedAdState == AdEntitlementState.FREE -> AdEntitlementStatus.FREE
+                else -> AdEntitlementStatus.UNRESOLVED
             }
             adManager.updateEntitlementStatus(mappedStatus)
             if (mappedStatus == AdEntitlementStatus.FREE && !resumeIsAuthOrSetup) {

@@ -74,7 +74,7 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private val chatRepository = ChatRepository(application)
+    internal var chatRepository = ChatRepository(application)
     private val userRepository = UserRepository(application)
     private val connectionRepository = ConnectionRepository()
 
@@ -146,6 +146,9 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isSendingMedia = MutableStateFlow(false)
     val isSendingMedia: StateFlow<Boolean> = _isSendingMedia.asStateFlow()
 
+    private val _isSendingText = MutableStateFlow(false)
+    val isSendingText: StateFlow<Boolean> = _isSendingText.asStateFlow()
+
     private val _chatAccessDenied = MutableStateFlow(false)
     val chatAccessDenied: StateFlow<Boolean> = _chatAccessDenied.asStateFlow()
 
@@ -172,6 +175,8 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
                 _blockedIds.value = emptySet()
                 _hasConnectionsSnapshot.value = false
                 _chatAccessDenied.value = false
+                _isSendingText.value = false
+                _isSendingMedia.value = false
             }
             return
         }
@@ -359,33 +364,45 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         text: String,
         onQuotaUpdated: (SendMessageSecureResult) -> Unit = {},
         onQuotaExhausted: (QuotaExhaustedException) -> Unit = {},
+        onSuccess: () -> Unit = {},
         onError: (String) -> Unit
     ) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return
+        if (_isSendingText.value) return
+        _isSendingText.value = true
         typingController.clearTypingNow()
+        val clientMessageId = "cmsg_${java.util.UUID.randomUUID().toString().replace("-", "")}"
         viewModelScope.launch {
-            val isConnected = partnerUid !in _blockedIds.value && (
-                partnerUid in _connectedFriendIds.value ||
-                    chatRepository.hasMutualConnection(sender.userId, partnerUid)
-                )
-            if (!isConnected) {
-                onError("Connect with this member first to start chatting.")
-                return@launch
-            }
-            val res = chatRepository.sendTextMessage(
-                sender = sender,
-                receiverId = partnerUid,
-                text = text,
-                onQuotaResult = onQuotaUpdated
-            )
-            if (res.isSuccess) {
-                SparkSoundManager.playMessageSendSound(getApplication())
-            } else {
-                val err = res.exceptionOrNull()
-                if (err is QuotaExhaustedException) {
-                    onQuotaExhausted(err)
-                } else {
-                    onError(err?.message ?: "Failed to send message")
+            try {
+                val isConnected = partnerUid !in _blockedIds.value && (
+                    partnerUid in _connectedFriendIds.value ||
+                        chatRepository.hasMutualConnection(sender.userId, partnerUid)
+                    )
+                if (!isConnected) {
+                    onError("Connect with this member first to start chatting.")
+                    return@launch
                 }
+                val res = chatRepository.sendTextMessage(
+                    sender = sender,
+                    receiverId = partnerUid,
+                    text = cleanText,
+                    clientMessageId = clientMessageId,
+                    onQuotaResult = onQuotaUpdated
+                )
+                if (res.isSuccess) {
+                    SparkSoundManager.playMessageSendSound(getApplication())
+                    onSuccess()
+                } else {
+                    val err = res.exceptionOrNull()
+                    if (err is QuotaExhaustedException) {
+                        onQuotaExhausted(err)
+                    } else {
+                        onError(err?.message ?: "Failed to send message")
+                    }
+                }
+            } finally {
+                _isSendingText.value = false
             }
         }
     }
@@ -396,35 +413,43 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         imageUri: Uri,
         onQuotaUpdated: (SendMessageSecureResult) -> Unit = {},
         onQuotaExhausted: (QuotaExhaustedException) -> Unit = {},
+        onSuccess: () -> Unit = {},
         onError: (String) -> Unit
     ) {
+        if (_isSendingMedia.value) return
+        _isSendingMedia.value = true
         typingController.clearTypingNow()
+        val clientMessageId = "cmsg_${java.util.UUID.randomUUID().toString().replace("-", "")}"
         viewModelScope.launch {
-            val isConnected = partnerUid !in _blockedIds.value && (
-                partnerUid in _connectedFriendIds.value ||
-                    chatRepository.hasMutualConnection(sender.userId, partnerUid)
-                )
-            if (!isConnected) {
-                onError("Connect with this member first to start chatting.")
-                return@launch
-            }
-            _isSendingMedia.value = true
-            val res = chatRepository.sendImageMessage(
-                sender = sender,
-                receiverId = partnerUid,
-                imageUri = imageUri,
-                onQuotaResult = onQuotaUpdated
-            )
-            _isSendingMedia.value = false
-            if (res.isSuccess) {
-                SparkSoundManager.playMessageSendSound(getApplication())
-            } else {
-                val err = res.exceptionOrNull()
-                if (err is QuotaExhaustedException) {
-                    onQuotaExhausted(err)
-                } else {
-                    onError(err?.message ?: "Failed to send photo")
+            try {
+                val isConnected = partnerUid !in _blockedIds.value && (
+                    partnerUid in _connectedFriendIds.value ||
+                        chatRepository.hasMutualConnection(sender.userId, partnerUid)
+                    )
+                if (!isConnected) {
+                    onError("Connect with this member first to start chatting.")
+                    return@launch
                 }
+                val res = chatRepository.sendImageMessage(
+                    sender = sender,
+                    receiverId = partnerUid,
+                    imageUri = imageUri,
+                    clientMessageId = clientMessageId,
+                    onQuotaResult = onQuotaUpdated
+                )
+                if (res.isSuccess) {
+                    SparkSoundManager.playMessageSendSound(getApplication())
+                    onSuccess()
+                } else {
+                    val err = res.exceptionOrNull()
+                    if (err is QuotaExhaustedException) {
+                        onQuotaExhausted(err)
+                    } else {
+                        onError(err?.message ?: "Failed to send photo")
+                    }
+                }
+            } finally {
+                _isSendingMedia.value = false
             }
         }
     }

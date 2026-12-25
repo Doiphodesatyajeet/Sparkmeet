@@ -102,6 +102,18 @@ fun AdaptiveBannerAdView(
                     adUnitId = AdMobManager.BANNER_AD_UNIT_ID
                     adListener = object : AdListener() {
                         override fun onAdLoaded() {
+                            if (!adMobManager.isAdLoadingAllowed() || isPremium || !isAdAllowed ||
+                                adMobManager.currentEntitlementStatus() != AdEntitlementStatus.FREE
+                            ) {
+                                isAdLoaded = false
+                                try {
+                                    destroy()
+                                } catch (_: Exception) {}
+                                if (adViewInstance === this@apply) {
+                                    adViewInstance = null
+                                }
+                                return
+                            }
                             isAdLoaded = true
                             Log.i(TAG, "[SPARK][ADS] LOAD_SUCCESS type=Banner")
                             Log.i(TAG, "[SPARK][ADS] AD_READY type=Banner")
@@ -125,7 +137,7 @@ fun AdaptiveBannerAdView(
                         }
                     }
                     try {
-                        if (adMobManager.isAdLoadingAllowed() && !isPremium) {
+                        if (adMobManager.isAdLoadingAllowed() && !isPremium && isAdAllowed) {
                             loadAd(AdRequest.Builder().build())
                         }
                     } catch (e: Exception) {
@@ -138,6 +150,9 @@ fun AdaptiveBannerAdView(
                 if (!canDisplayAd) {
                     try {
                         adView.destroy()
+                        if (adViewInstance === adView) {
+                            adViewInstance = null
+                        }
                     } catch (e: Exception) {
                         Log.e(TAG, "Error destroying Banner AdView in update", e)
                     }

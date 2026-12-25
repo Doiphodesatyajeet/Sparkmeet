@@ -7,7 +7,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.ads.AdMobManager
 import com.example.billing.PlayBillingClientBackend
 import com.example.billing.PlayBillingCoordinator
+import com.example.billing.SubscriptionVerificationResult
 import com.example.data.model.AdEntitlementState
+import com.example.data.model.EntitlementResolutionState
 import com.example.data.model.LimitPopupTrigger
 import com.example.data.model.MonetizationLimits
 import com.example.data.model.PremiumEntitlementState
@@ -63,53 +65,104 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
     private var rewardedJob: Job? = null
     private var pendingRecheckJob: Job? = null
     private var resumeVerifyJob: Job? = null
+    private var expiryWatcherJob: Job? = null
     private var resumeVerificationGeneration: Long = 0L
+    private var quotaRequestGeneration: Long = 0L
+    private var entitlementRequestGeneration: Long = 0L
+    private var verifiedActivationFloorMs: Long = 0L
+    private var isEntitlementRefreshInFlight: Boolean = false
+    private var isResumeVerificationInFlight: Boolean = false
 
     private val _entitlementState = MutableStateFlow(PremiumEntitlementState())
     val entitlementState: StateFlow<PremiumEntitlementState> = _entitlementState.asStateFlow()
 
+    private val _isPremiumActiveFlow = MutableStateFlow(false)
+    val isPremiumActiveFlow: StateFlow<Boolean> = _isPremiumActiveFlow.asStateFlow()
+
     private val _quotaStatus = MutableStateFlow(QuotaStatus())
     val quotaStatus: StateFlow<QuotaStatus> = _quotaStatus.asStateFlow()
+
+    private val _entitlementResolutionState = MutableStateFlow(EntitlementResolutionState.UNKNOWN)
+    val entitlementResolutionState: StateFlow<EntitlementResolutionState> =
+        _entitlementResolutionState.asStateFlow()
 
     private val _adEntitlementState = MutableStateFlow(AdEntitlementState.UNRESOLVED)
     val adEntitlementState: StateFlow<AdEntitlementState> = _adEntitlementState.asStateFlow()
 
     companion object {
-        fun resolveAdEntitlementState(
+        fun resolveEntitlementResolutionState(
             boundUid: String,
             entitlement: PremiumEntitlementState,
-            quotaStatus: QuotaStatus
-        ): AdEntitlementState {
-            if (boundUid.isBlank()) return AdEntitlementState.UNRESOLVED
+            quotaStatus: QuotaStatus,
+            isLoadingEntitlement: Boolean = false
+        ): EntitlementResolutionState {
+            if (boundUid.isBlank()) return EntitlementResolutionState.UNKNOWN
+            if (entitlement.userId.isNotBlank() && entitlement.userId != boundUid) {
+                return EntitlementResolutionState.UNKNOWN
+            }
             // Active unexpired Premium (even from local cache) or server-confirmed Premium quota
             // must immediately keep all ads disabled.
             if (entitlement.isActive || (quotaStatus.isLoaded && quotaStatus.isPremium)) {
-                return AdEntitlementState.PREMIUM
+                return EntitlementResolutionState.RESOLVED_PREMIUM
+            }
+            if (entitlement.verificationError) {
+                return EntitlementResolutionState.ERROR
+            }
+            if (isLoadingEntitlement) {
+                return EntitlementResolutionState.LOADING
             }
             val uidMatches = entitlement.userId == boundUid
             val isFirestoreServerFree =
                 uidMatches &&
                     entitlement.isLoaded &&
-                    !entitlement.verificationError &&
-                    !entitlement.isFromCache
+                    !entitlement.isFromCache &&
+                    !entitlement.isExpired
             val isWorkerServerFree =
                 uidMatches &&
-                    !entitlement.verificationError &&
                     quotaStatus.isLoaded &&
                     !quotaStatus.isPremium
             if (isFirestoreServerFree || isWorkerServerFree) {
-                return AdEntitlementState.FREE
+                return EntitlementResolutionState.RESOLVED_FREE
             }
-            return AdEntitlementState.UNRESOLVED
+            return EntitlementResolutionState.LOADING
+        }
+
+        fun resolveAdEntitlementState(
+            boundUid: String,
+            entitlement: PremiumEntitlementState,
+            quotaStatus: QuotaStatus,
+            isLoadingEntitlement: Boolean = false
+        ): AdEntitlementState = when (
+            resolveEntitlementResolutionState(
+                boundUid = boundUid,
+                entitlement = entitlement,
+                quotaStatus = quotaStatus,
+                isLoadingEntitlement = isLoadingEntitlement
+            )
+        ) {
+            EntitlementResolutionState.RESOLVED_PREMIUM -> AdEntitlementState.PREMIUM
+            EntitlementResolutionState.RESOLVED_FREE -> AdEntitlementState.FREE
+            EntitlementResolutionState.UNKNOWN,
+            EntitlementResolutionState.LOADING,
+            EntitlementResolutionState.ERROR -> AdEntitlementState.UNRESOLVED
         }
     }
 
     private fun syncAdEntitlementState() {
-        _adEntitlementState.value = resolveAdEntitlementState(
+        val resolution = resolveEntitlementResolutionState(
             boundUid = boundUid,
             entitlement = _entitlementState.value,
-            quotaStatus = _quotaStatus.value
+            quotaStatus = _quotaStatus.value,
+            isLoadingEntitlement = isEntitlementRefreshInFlight || isResumeVerificationInFlight
         )
+        _entitlementResolutionState.value = resolution
+        _adEntitlementState.value = when (resolution) {
+            EntitlementResolutionState.RESOLVED_PREMIUM -> AdEntitlementState.PREMIUM
+            EntitlementResolutionState.RESOLVED_FREE -> AdEntitlementState.FREE
+            EntitlementResolutionState.UNKNOWN,
+            EntitlementResolutionState.LOADING,
+            EntitlementResolutionState.ERROR -> AdEntitlementState.UNRESOLVED
+        }
     }
 
     private val _activeLimitPopup = MutableStateFlow<LimitPopupTrigger?>(null)
@@ -151,15 +204,17 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         verifier = verifier,
         scope = viewModelScope,
         onEntitlementUpdated = {
-            if (boundUid.isNotBlank()) {
-                val refreshed = premiumRepository.refreshPremiumEntitlement(boundUid)
-                _entitlementState.value = refreshed
-                if (refreshed.isActive) {
-                    _activeLimitPopup.value = null
+            val uid = boundUid
+            if (uid.isNotBlank()) {
+                val refreshed = premiumRepository.refreshPremiumEntitlement(uid)
+                if (boundUid == uid) {
+                    applyServerRefreshedEntitlement(refreshed)
+                    refreshQuotaStatus()
                 }
-                syncAdEntitlementState()
-                refreshQuotaStatus()
             }
+        },
+        onVerifiedSubscriptionActivated = { verified ->
+            applyVerifiedPurchaseActivation(verified)
         }
     )
 
@@ -180,8 +235,21 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         }
         if (uid == boundUid) return
         boundUid = uid
+        resumeVerificationGeneration += 1L
+        quotaRequestGeneration += 1L
+        entitlementRequestGeneration += 1L
+        isEntitlementRefreshInFlight = true
+        isResumeVerificationInFlight = false
         clientGrantedBonusSwipes = 0
+        verifiedActivationFloorMs = 0L
+        resumeVerifyJob?.cancel()
+        resumeVerifyJob = null
+        expiryWatcherJob?.cancel()
+        expiryWatcherJob = null
+        quotaJob?.cancel()
+        quotaJob = null
         _entitlementState.value = PremiumEntitlementState(userId = uid)
+        _isPremiumActiveFlow.value = false
         _quotaStatus.value = QuotaStatus()
         syncAdEntitlementState()
         billingCoordinator.bindUser(uid)
@@ -190,22 +258,40 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         entitlementJob = viewModelScope.launch {
             var previousActive = false
             premiumRepository.observePremiumEntitlement(uid).collect { state ->
-                _entitlementState.value = state
-                val activeNow = state.isActive
-                if (activeNow) {
-                    _activeLimitPopup.value = null
-                    _quotaStatus.value = _quotaStatus.value.copy(
-                        isPremium = true,
-                        premiumExpiryDateMs = state.premiumExpiryDateMs
-                    )
-                } else if (previousActive) {
-                    _quotaStatus.value = _quotaStatus.value.copy(
-                        isPremium = false,
-                        premiumExpiryDateMs = state.premiumExpiryDateMs
-                    )
-                    refreshQuotaStatus()
+                if (boundUid != uid) return@collect
+                if (state.verificationError || (state.isLoaded && !state.isFromCache) || state.isActive) {
+                    isEntitlementRefreshInFlight = false
                 }
-                syncAdEntitlementState()
+                val activeNow = state.isActive
+                val now = System.currentTimeMillis()
+                val protectedByVerifiedActivation =
+                    !activeNow && !previousActive && verifiedActivationFloorMs > now
+                if (protectedByVerifiedActivation) {
+                    syncAdEntitlementState()
+                    return@collect
+                }
+                _entitlementState.value = state
+                if (activeNow) {
+                    verifiedActivationFloorMs = maxOf(verifiedActivationFloorMs, state.premiumExpiryDateMs)
+                    onActivePremiumApplied(state.premiumExpiryDateMs)
+                } else {
+                    if (!state.isFromCache && !state.verificationError && state.isLoaded) {
+                        verifiedActivationFloorMs = 0L
+                    }
+                    _isPremiumActiveFlow.value = false
+                    expiryWatcherJob?.cancel()
+                    expiryWatcherJob = null
+                    if (previousActive) {
+                        isEntitlementRefreshInFlight = true
+                        _quotaStatus.value = _quotaStatus.value.copy(
+                            isPremium = false,
+                            premiumExpiryDateMs = state.premiumExpiryDateMs,
+                            isLoaded = false
+                        )
+                        refreshQuotaStatus()
+                    }
+                    syncAdEntitlementState()
+                }
                 previousActive = activeNow
             }
         }
@@ -221,9 +307,9 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
 
         visitorsJob?.cancel()
         visitorsJob = viewModelScope.launch {
-            combine(_entitlementState, blockedIdsFlow) { ent, blocked ->
+            combine(_isPremiumActiveFlow, blockedIdsFlow) { isActive, blocked ->
                 latestBlockedIds = blocked
-                ent.isActive to blocked
+                isActive to blocked
             }
                 .distinctUntilChanged()
                 .collectLatest { (isActive, blocked) ->
@@ -239,9 +325,9 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
 
         likesJob?.cancel()
         likesJob = viewModelScope.launch {
-            combine(_entitlementState, blockedIdsFlow) { ent, blocked ->
+            combine(_isPremiumActiveFlow, blockedIdsFlow) { isActive, blocked ->
                 latestBlockedIds = blocked
-                ent.isActive to blocked
+                isActive to blocked
             }
                 .distinctUntilChanged()
                 .collectLatest { (isActive, blocked) ->
@@ -256,23 +342,135 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshEntitlementIfNeeded() {
+    internal fun applyVerifiedPurchaseActivation(verified: SubscriptionVerificationResult) {
+        val uid = boundUid
+        val now = System.currentTimeMillis()
+        if (uid.isBlank() || !verified.isActive || verified.expiryTimeMs <= now) return
+
+        isEntitlementRefreshInFlight = false
+        verifiedActivationFloorMs = maxOf(verifiedActivationFloorMs, verified.expiryTimeMs)
+        _entitlementState.value = PremiumEntitlementState(
+            userId = uid,
+            isPremiumFlag = true,
+            premiumStatusFlag = true,
+            premiumType = verified.subscriptionType.ifBlank {
+                verified.productId.ifBlank { "MATANG_PREMIUM" }
+            },
+            premiumExpiryDateMs = verified.expiryTimeMs,
+            isLoaded = true,
+            verificationError = false,
+            isFromCache = false
+        )
+        onActivePremiumApplied(verified.expiryTimeMs)
+    }
+
+    internal fun applyServerRefreshedEntitlement(refreshed: PremiumEntitlementState) {
+        val now = System.currentTimeMillis()
+        if (refreshed.isLoaded && !refreshed.verificationError) {
+            if (refreshed.isActive) {
+                isEntitlementRefreshInFlight = false
+                verifiedActivationFloorMs = maxOf(verifiedActivationFloorMs, refreshed.premiumExpiryDateMs)
+                _entitlementState.value = refreshed
+                onActivePremiumApplied(refreshed.premiumExpiryDateMs)
+            } else if (!refreshed.isFromCache && verifiedActivationFloorMs <= now) {
+                isEntitlementRefreshInFlight = false
+                verifiedActivationFloorMs = 0L
+                _entitlementState.value = refreshed
+                _isPremiumActiveFlow.value = false
+                expiryWatcherJob?.cancel()
+                expiryWatcherJob = null
+                _quotaStatus.value = _quotaStatus.value.copy(
+                    isPremium = false,
+                    premiumExpiryDateMs = refreshed.premiumExpiryDateMs
+                )
+                syncAdEntitlementState()
+            } else {
+                syncAdEntitlementState()
+            }
+        } else if (verifiedActivationFloorMs <= now && !_entitlementState.value.isActive) {
+            syncAdEntitlementState()
+        }
+    }
+
+    private fun onActivePremiumApplied(expiryMs: Long) {
+        clientGrantedBonusSwipes = 0
+        rewardedJob?.cancel()
+        rewardedJob = null
+        pendingRecheckJob?.cancel()
+        pendingRecheckJob = null
+        _isRewardedFlowBusy.value = false
+        _rewardedVerificationState.value = RewardedVerificationState.Idle
+        _activeLimitPopup.value = null
+        _quotaStatus.value = _quotaStatus.value.copy(
+            isPremium = true,
+            premiumExpiryDateMs = expiryMs,
+            remainingSwipes = -1,
+            remainingMessages = -1,
+            bonusSwipesCount = 0,
+            bonusMessagesCount = 0,
+            isLoaded = true
+        )
+        _isPremiumActiveFlow.value = true
+        scheduleExpiryWatcher(boundUid, expiryMs)
+        syncAdEntitlementState()
+    }
+
+    private fun scheduleExpiryWatcher(uid: String, expiryMs: Long) {
+        expiryWatcherJob?.cancel()
+        expiryWatcherJob = null
+        if (uid.isBlank() || expiryMs <= 0L) return
+        expiryWatcherJob = viewModelScope.launch {
+            while (true) {
+                val remainingMs = expiryMs - System.currentTimeMillis()
+                if (remainingMs <= 0L) break
+                delay(minOf(remainingMs, 86_400_000L))
+            }
+            if (boundUid != uid) return@launch
+            verifiedActivationFloorMs = 0L
+            isEntitlementRefreshInFlight = true
+            _isPremiumActiveFlow.value = false
+            _entitlementState.value = _entitlementState.value.copy(isLoaded = false)
+            _quotaStatus.value = _quotaStatus.value.copy(
+                isPremium = false,
+                isLoaded = false
+            )
+            syncAdEntitlementState()
+            refreshEntitlementIfNeeded(force = true)
+            refreshQuotaStatus()
+        }
+    }
+
+    fun refreshEntitlementIfNeeded(force: Boolean = false) {
         val uid = boundUid
         if (uid.isBlank()) return
         val current = _entitlementState.value
-        if (!current.isLoaded || current.verificationError || current.isFromCache) {
+        val needsExpiryRecheck = !current.isActive && current.premiumExpiryDateMs > 0L &&
+            current.premiumExpiryDateMs <= System.currentTimeMillis()
+        if (force || !current.isLoaded || current.verificationError || current.isFromCache || needsExpiryRecheck) {
+            val reqGen = ++entitlementRequestGeneration
+            isEntitlementRefreshInFlight = true
+            syncAdEntitlementState()
             viewModelScope.launch {
-                val refreshed = premiumRepository.refreshPremiumEntitlement(uid)
-                if (boundUid != uid) return@launch
-                if (refreshed.isLoaded) {
-                    _entitlementState.value = refreshed
-                    if (refreshed.isActive) {
-                        _activeLimitPopup.value = null
+                try {
+                    val refreshed = premiumRepository.refreshPremiumEntitlement(uid)
+                    if (boundUid != uid || reqGen != entitlementRequestGeneration) return@launch
+                    isEntitlementRefreshInFlight = false
+                    if (refreshed.isLoaded) {
+                        applyServerRefreshedEntitlement(refreshed)
+                    } else if (refreshed.verificationError && !current.isActive &&
+                        verifiedActivationFloorMs <= System.currentTimeMillis()
+                    ) {
+                        _entitlementState.value = current.copy(verificationError = true)
+                        _isPremiumActiveFlow.value = false
+                        syncAdEntitlementState()
+                    } else {
+                        syncAdEntitlementState()
                     }
-                    syncAdEntitlementState()
-                } else if (refreshed.verificationError && !current.isActive) {
-                    _entitlementState.value = current.copy(verificationError = true)
-                    syncAdEntitlementState()
+                } finally {
+                    if (boundUid == uid && reqGen == entitlementRequestGeneration && isEntitlementRefreshInFlight) {
+                        isEntitlementRefreshInFlight = false
+                        syncAdEntitlementState()
+                    }
                 }
             }
         }
@@ -286,6 +484,8 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
     fun verifyEntitlementOnResume(onVerified: (AdEntitlementState) -> Unit) {
         val uid = boundUid
         if (uid.isBlank()) {
+            isResumeVerificationInFlight = false
+            _entitlementResolutionState.value = EntitlementResolutionState.UNKNOWN
             _adEntitlementState.value = AdEntitlementState.UNRESOLVED
             onVerified(AdEntitlementState.UNRESOLVED)
             return
@@ -293,6 +493,10 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
 
         resumeVerifyJob?.cancel()
         val checkSeq = ++resumeVerificationGeneration
+        if (!_entitlementState.value.isActive) {
+            isResumeVerificationInFlight = true
+            syncAdEntitlementState()
+        }
         resumeVerifyJob = viewModelScope.launch {
             val refreshed = premiumRepository.refreshPremiumEntitlement(uid)
             applyResumeVerificationResult(uid, checkSeq, refreshed, onVerified)
@@ -307,26 +511,32 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
     ) {
         if (boundUid != uid || checkSeq != resumeVerificationGeneration) return
 
+        isResumeVerificationInFlight = false
+        isEntitlementRefreshInFlight = false
         val current = _entitlementState.value
         if (refreshed.isLoaded) {
             _entitlementState.value = refreshed
             if (refreshed.isActive) {
-                _activeLimitPopup.value = null
-                _quotaStatus.value = _quotaStatus.value.copy(
-                    isPremium = true,
-                    premiumExpiryDateMs = refreshed.premiumExpiryDateMs
-                )
-            } else if (_quotaStatus.value.isPremium) {
-                // Server confirmed subscription is no longer active; clear stale in-memory flag.
-                _quotaStatus.value = _quotaStatus.value.copy(
-                    isPremium = false,
-                    isLoaded = false
-                )
-                refreshQuotaStatus()
+                verifiedActivationFloorMs = maxOf(verifiedActivationFloorMs, refreshed.premiumExpiryDateMs)
+                onActivePremiumApplied(refreshed.premiumExpiryDateMs)
+            } else {
+                verifiedActivationFloorMs = 0L
+                expiryWatcherJob?.cancel()
+                expiryWatcherJob = null
+                _isPremiumActiveFlow.value = false
+                if (_quotaStatus.value.isPremium) {
+                    // Server confirmed subscription is no longer active; clear stale in-memory flag.
+                    _quotaStatus.value = _quotaStatus.value.copy(
+                        isPremium = false,
+                        isLoaded = false
+                    )
+                    refreshQuotaStatus()
+                }
             }
         } else if (!current.isActive) {
             // Offline or server failure while not actively Premium: fail closed so no ads show.
             _entitlementState.value = current.copy(verificationError = true)
+            _isPremiumActiveFlow.value = false
         }
 
         syncAdEntitlementState()
@@ -341,22 +551,40 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         quotaStatus: QuotaStatus = QuotaStatus()
     ) {
         boundUid = uid
+        isEntitlementRefreshInFlight = false
+        isResumeVerificationInFlight = false
         _entitlementState.value = entitlement
         _quotaStatus.value = quotaStatus
+        if (entitlement.isActive) {
+            verifiedActivationFloorMs = entitlement.premiumExpiryDateMs
+            _isPremiumActiveFlow.value = true
+            scheduleExpiryWatcher(uid, entitlement.premiumExpiryDateMs)
+        } else {
+            verifiedActivationFloorMs = 0L
+            expiryWatcherJob?.cancel()
+            expiryWatcherJob = null
+            _isPremiumActiveFlow.value = false
+        }
         syncAdEntitlementState()
     }
 
     fun cancelPendingResumeVerification() {
         resumeVerificationGeneration += 1L
+        isResumeVerificationInFlight = false
         resumeVerifyJob?.cancel()
         resumeVerifyJob = null
+        syncAdEntitlementState()
     }
 
     fun refreshQuotaStatus() {
-        if (boundUid.isBlank()) return
+        val uid = boundUid
+        if (uid.isBlank()) return
+        val reqGen = ++quotaRequestGeneration
         quotaJob?.cancel()
         quotaJob = viewModelScope.launch {
             monetizationRepository.getQuotaStatus().onSuccess { status ->
+                if (boundUid != uid || reqGen != quotaRequestGeneration) return@onSuccess
+                isEntitlementRefreshInFlight = false
                 val effectiveStatus = if (status.isPremium) {
                     clientGrantedBonusSwipes = 0
                     status
@@ -982,8 +1210,15 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
     private fun clearState() {
         boundUid = ""
         resumeVerificationGeneration += 1L
+        quotaRequestGeneration += 1L
+        entitlementRequestGeneration += 1L
+        isEntitlementRefreshInFlight = false
+        isResumeVerificationInFlight = false
+        verifiedActivationFloorMs = 0L
         resumeVerifyJob?.cancel()
         resumeVerifyJob = null
+        expiryWatcherJob?.cancel()
+        expiryWatcherJob = null
         entitlementJob?.cancel()
         visitorsJob?.cancel()
         likesJob?.cancel()
@@ -997,7 +1232,9 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         clientGrantedBonusSwipes = 0
         billingCoordinator.bindUser("")
         _entitlementState.value = PremiumEntitlementState()
+        _isPremiumActiveFlow.value = false
         _quotaStatus.value = QuotaStatus()
+        _entitlementResolutionState.value = EntitlementResolutionState.UNKNOWN
         _adEntitlementState.value = AdEntitlementState.UNRESOLVED
         _activeLimitPopup.value = null
         _isRewardedFlowBusy.value = false
@@ -1009,6 +1246,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        expiryWatcherJob?.cancel()
         billingCoordinator.release()
     }
 }

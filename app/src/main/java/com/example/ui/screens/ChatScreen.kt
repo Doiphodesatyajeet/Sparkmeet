@@ -85,7 +85,9 @@ fun ChatScreen(
     onDraftChanged: (String) -> Unit = { onTypingChanged(it.isNotBlank()) },
     isPremium: Boolean = false,
     remainingMessages: Int? = null,
-    onUpgradePrompt: (() -> Unit)? = null
+    onUpgradePrompt: (() -> Unit)? = null,
+    isSendingText: Boolean = false,
+    onSendTextWithResult: ((text: String, onSuccess: () -> Unit) -> Unit)? = null
 ) {
     var draft by remember(partnerId) { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
@@ -498,6 +500,7 @@ fun ChatScreen(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
+                                enabled = !isSendingMedia,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("chat_attach_photo")
@@ -536,13 +539,22 @@ fun ChatScreen(
                             FilledIconButton(
                                 onClick = {
                                     val text = draft.trim()
-                                    if (text.isNotEmpty()) {
-                                        onSendText(text)
-                                        draft = ""
-                                        onDraftChanged("")
+                                    if (text.isNotEmpty() && !isSendingText) {
+                                        if (onSendTextWithResult != null) {
+                                            onSendTextWithResult(text) {
+                                                if (draft.trim() == text) {
+                                                    draft = ""
+                                                    onDraftChanged("")
+                                                }
+                                            }
+                                        } else {
+                                            onSendText(text)
+                                            draft = ""
+                                            onDraftChanged("")
+                                        }
                                     }
                                 },
-                                enabled = draft.isNotBlank(),
+                                enabled = draft.isNotBlank() && !isSendingText,
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = PrimaryGold,
                                     contentColor = PrimaryBackground,

@@ -1,7 +1,9 @@
 package com.example
 
 import android.app.Activity
+import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -21,14 +23,21 @@ import com.example.billing.PlayBillingCoordinator
 import com.example.billing.PlayPurchaseRecord
 import com.example.billing.SubscriptionVerificationResult
 import com.example.billing.SubscriptionVerifier
+import com.example.data.model.AdEntitlementState
 import com.example.data.model.BillingConstants
+import com.example.data.model.LimitPopupTrigger
+import com.example.data.model.PremiumAvatarFrame
+import com.example.data.model.PremiumCustomizationResolver
 import com.example.data.model.PremiumEntitlementEvaluator
 import com.example.data.model.PremiumEntitlementState
 import com.example.data.model.PremiumPlanDuration
 import com.example.data.model.PremiumPlanOption
+import com.example.data.model.PremiumProfileDecoration
+import com.example.data.model.PremiumThemeStyle
 import com.example.data.model.ProfileLike
 import com.example.data.model.ProfileVisitor
 import com.example.data.model.PurchaseFlowState
+import com.example.data.model.QuotaStatus
 import com.example.data.model.UserProfile
 import com.example.data.repository.PremiumSocialPrivacyFilter
 import com.example.ui.screens.SparkMeetPremiumScreen
@@ -36,6 +45,8 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProfileVisitorsScreen
 import com.example.ui.screens.WhoLikedMeScreen
 import com.example.ui.theme.SparkMeetTheme
+import com.example.ui.viewmodel.PremiumViewModel
+import org.robolectric.shadows.ShadowLooper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -602,5 +613,209 @@ class SparkMeetPremiumTest {
         composeTestRule.onNodeWithTag("profile_visitors_entry_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("profile_who_liked_me_entry_button").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("edit_profile_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun billingCoordinator_forwardsVerifiedSubscriptionResultImmediatelyOnPurchaseAndRestore() = runBlocking {
+        val gateway = FakeBillingGateway()
+        val futureExpiry = System.currentTimeMillis() + 86_400_000L
+        val verifiedResults = mutableListOf<SubscriptionVerificationResult>()
+
+        val verifier = FakeVerifier { _, _ ->
+            Result.success(
+                SubscriptionVerificationResult(
+                    isActive = true,
+                    productId = BillingConstants.PREMIUM_PRODUCT_ID,
+                    subscriptionType = "MONTHLY",
+                    expiryTimeMs = futureExpiry
+                )
+            )
+        }
+        val coordinator = PlayBillingCoordinator(
+            packageName = "com.aistudio.sparkmeet.app",
+            gateway = gateway,
+            verifier = verifier,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            onVerifiedSubscriptionActivated = { verifiedResults += it }
+        )
+
+        coordinator.handlePurchasesUpdate(
+            BillingClient.BillingResponseCode.OK,
+            listOf(
+                PlayPurchaseRecord(
+                    purchaseToken = "tok_instant_1234567890",
+                    productIds = listOf(BillingConstants.PREMIUM_PRODUCT_ID),
+                    purchaseState = Purchase.PurchaseState.PURCHASED,
+                    isAcknowledged = false
+                )
+            )
+        )
+
+        assertEquals(1, verifiedResults.size)
+        assertEquals("MONTHLY", verifiedResults.first().subscriptionType)
+        assertEquals(futureExpiry, verifiedResults.first().expiryTimeMs)
+
+        // Restore also forwards the best verified active subscription immediately
+        gateway.activeSubscriptionsResponse = BillingClient.BillingResponseCode.OK to listOf(
+            PlayPurchaseRecord(
+                purchaseToken = "tok_restore_1234567890",
+                productIds = listOf(BillingConstants.PREMIUM_PRODUCT_ID),
+                purchaseState = Purchase.PurchaseState.PURCHASED,
+                isAcknowledged = true
+            )
+        )
+        val restoreOutcome = coordinator.restorePurchases("user_1")
+        assertTrue(restoreOutcome.isSuccess)
+        assertEquals(2, verifiedResults.size)
+
+        // Inactive or failed server verification never triggers activation callback
+        val inactiveVerifier = FakeVerifier { _, _ ->
+            Result.success(SubscriptionVerificationResult(isActive = false, expiryTimeMs = 0L))
+        }
+        val inactiveCoordinator = PlayBillingCoordinator(
+            packageName = "com.aistudio.sparkmeet.app",
+            gateway = gateway,
+            verifier = inactiveVerifier,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            onVerifiedSubscriptionActivated = { verifiedResults += it }
+        )
+        inactiveCoordinator.handlePurchasesUpdate(
+            BillingClient.BillingResponseCode.OK,
+            listOf(
+                PlayPurchaseRecord(
+                    purchaseToken = "tok_rejected_1234567890",
+                    productIds = listOf(BillingConstants.PREMIUM_PRODUCT_ID),
+                    purchaseState = Purchase.PurchaseState.PURCHASED,
+                    isAcknowledged = false
+                )
+            )
+        )
+        assertEquals(2, verifiedResults.size)
+        assertTrue(inactiveCoordinator.purchaseState.value is PurchaseFlowState.Error)
+    }
+
+    @Test
+    fun premiumViewModel_verifiedPurchaseImmediatelyActivatesAllEntitlementsClearsPopupsAndResistsStaleOverwrite() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = PremiumViewModel(app)
+        val futureExpiry = System.currentTimeMillis() + 3_600_000L
+
+        vm.seedStateForTesting(
+            uid = "u_upgrade_now",
+            entitlement = PremiumEntitlementState(
+                userId = "u_upgrade_now",
+                isPremiumFlag = false,
+                premiumStatusFlag = false,
+                isLoaded = true,
+                isFromCache = false
+            ),
+            quotaStatus = QuotaStatus(
+                isPremium = false,
+                dailySwipesLimit = 50,
+                dailySwipesCount = 50,
+                remainingSwipes = 0,
+                dailyMessagesLimit = 20,
+                dailyMessagesSentCount = 20,
+                remainingMessages = 0,
+                isLoaded = true
+            )
+        )
+        vm.showLimitPopup(LimitPopupTrigger.SWIPE)
+        assertEquals(LimitPopupTrigger.SWIPE, vm.activeLimitPopup.value)
+        assertEquals(AdEntitlementState.FREE, vm.adEntitlementState.value)
+        assertFalse(vm.isPremiumActiveFlow.value)
+
+        // Simulate server returning HTTP 200 active=true from /api/v1/verifyAndActivateSubscription
+        vm.applyVerifiedPurchaseActivation(
+            SubscriptionVerificationResult(
+                isActive = true,
+                productId = BillingConstants.PREMIUM_PRODUCT_ID,
+                subscriptionType = "YEARLY",
+                expiryTimeMs = futureExpiry
+            )
+        )
+
+        assertTrue(vm.isPremiumActiveFlow.value)
+        assertTrue(vm.entitlementState.value.isActive)
+        assertEquals("YEARLY", vm.entitlementState.value.premiumType)
+        assertTrue(vm.quotaStatus.value.isPremium)
+        assertEquals(-1, vm.quotaStatus.value.remainingSwipes)
+        assertEquals(-1, vm.quotaStatus.value.remainingMessages)
+        assertEquals(null, vm.activeLimitPopup.value)
+        assertFalse(vm.isRewardedFlowBusy.value)
+        assertEquals(AdEntitlementState.PREMIUM, vm.adEntitlementState.value)
+
+        // Premium VIP customization unlocks immediately once isPremiumActiveFlow becomes true
+        val resolvedCustomization = PremiumCustomizationResolver.resolve(
+            selectedTheme = PremiumThemeStyle.IMPERIAL_EMERALD,
+            selectedFrame = PremiumAvatarFrame.SOVEREIGN_HALO,
+            selectedDecoration = PremiumProfileDecoration.GOLDEN_AURA,
+            isPremiumActive = vm.isPremiumActiveFlow.value
+        )
+        assertEquals(PremiumThemeStyle.IMPERIAL_EMERALD, resolvedCustomization.themeStyle)
+        assertEquals(PremiumAvatarFrame.SOVEREIGN_HALO, resolvedCustomization.avatarFrame)
+        assertEquals(PremiumProfileDecoration.GOLDEN_AURA, resolvedCustomization.profileDecoration)
+
+        // Stale cached Free snapshot must NOT erase the freshly verified active entitlement
+        vm.applyServerRefreshedEntitlement(
+            PremiumEntitlementState(
+                userId = "u_upgrade_now",
+                isPremiumFlag = false,
+                premiumStatusFlag = false,
+                isLoaded = true,
+                verificationError = false,
+                isFromCache = true
+            )
+        )
+        assertTrue(vm.isPremiumActiveFlow.value)
+        assertTrue(vm.entitlementState.value.isActive)
+        assertEquals(AdEntitlementState.PREMIUM, vm.adEntitlementState.value)
+    }
+
+    @Test
+    fun premiumViewModel_liveInSessionExpiryRevokesPremiumQuotasAndAds() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = PremiumViewModel(app)
+        val shortExpiry = System.currentTimeMillis() + 200L
+
+        vm.seedStateForTesting(
+            uid = "u_expiring",
+            entitlement = PremiumEntitlementState(
+                userId = "u_expiring",
+                isPremiumFlag = true,
+                premiumStatusFlag = true,
+                premiumType = "MONTHLY",
+                premiumExpiryDateMs = shortExpiry,
+                isLoaded = true,
+                isFromCache = false
+            ),
+            quotaStatus = QuotaStatus(
+                isPremium = true,
+                premiumExpiryDateMs = shortExpiry,
+                remainingSwipes = -1,
+                remainingMessages = -1,
+                isLoaded = true
+            )
+        )
+        assertTrue(vm.isPremiumActiveFlow.value)
+        assertEquals(AdEntitlementState.PREMIUM, vm.adEntitlementState.value)
+
+        // Advance past expiry (wall clock + Robolectric MainLooper clock) so bounded expiryWatcherJob fires
+        Thread.sleep(350L)
+        ShadowLooper.idleMainLooper(400L, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        assertFalse(vm.isPremiumActiveFlow.value)
+        assertFalse(vm.quotaStatus.value.isPremium)
+        assertFalse(vm.adEntitlementState.value == AdEntitlementState.PREMIUM)
+
+        val revertedCustomization = PremiumCustomizationResolver.resolve(
+            selectedTheme = PremiumThemeStyle.ROYAL_BURGUNDY,
+            selectedFrame = PremiumAvatarFrame.CROWN_CREST,
+            selectedDecoration = PremiumProfileDecoration.FILIGREE_CREST,
+            isPremiumActive = vm.isPremiumActiveFlow.value
+        )
+        assertEquals(PremiumThemeStyle.OBSIDIAN_GOLD, revertedCustomization.themeStyle)
+        assertEquals(PremiumAvatarFrame.CLASSIC_GOLD, revertedCustomization.avatarFrame)
+        assertEquals(PremiumProfileDecoration.STANDARD, revertedCustomization.profileDecoration)
     }
 }

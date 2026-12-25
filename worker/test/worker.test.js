@@ -5440,6 +5440,281 @@ describe("Cloudflare Worker Backend Tests", () => {
       setupMockFirestoreDriver();
     }
   });
+
+  test("33. Chat Idempotency — clientMessageId, Concurrent OCC Retry Deduplication, Image Schema & Block/Ban Checks", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const aliceUid = "chat_idem_alice";
+    const bobUid = "chat_idem_bob";
+    const bannedUid = "chat_idem_banned";
+    const aliceToken = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: aliceUid,
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set(`users/${aliceUid}`, { userId: aliceUid, name: "Alice", isBanned: false, isSuspended: false });
+    mockDb.set(`users/${bobUid}`, { userId: bobUid, name: "Bob", isBanned: false, isSuspended: false, fcmToken: "fcm_bob_1" });
+    mockDb.set(`users/${bannedUid}`, { userId: bannedUid, name: "Banned", isBanned: true, isSuspended: false });
+    mockDb.set(`users/${aliceUid}/usage/current`, {
+      dailyMessagesSentCount: 0,
+      bonusMessagesCount: 0,
+      lastResetTimestamp: now,
+    });
+    mockDb.set(`connections/${aliceUid}_${bobUid}`, {
+      connectionId: `${aliceUid}_${bobUid}`,
+      users: [aliceUid, bobUid],
+    });
+    mockDb.set(`connections/${aliceUid}_${bannedUid}`, {
+      connectionId: `${aliceUid}_${bannedUid}`,
+      users: [aliceUid, bannedUid],
+    });
+
+    // 1. Invalid clientMessageId rejected
+    const badClientMsgIdRes = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetUserId: bobUid,
+          text: "Hello",
+          type: "TEXT",
+          clientMessageId: "../bad",
+        }),
+      }),
+      mockEnv
+    );
+    assert.equal(badClientMsgIdRes.status, 400);
+
+    // 2. Banned target rejected
+    const bannedTargetRes = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetUserId: bannedUid,
+          text: "Hello banned",
+          type: "TEXT",
+          clientMessageId: "cmsg_valid_banned_1",
+        }),
+      }),
+      mockEnv
+    );
+    assert.equal(bannedTargetRes.status, 400);
+
+    // 3. Blocked user via blocks collection rejected
+    mockDb.set(`blocks/${bobUid}_${aliceUid}`, { blockerId: bobUid, blockedId: aliceUid });
+    const blockedRes = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetUserId: bobUid,
+          text: "Blocked text",
+          type: "TEXT",
+          clientMessageId: "cmsg_valid_blocked_1",
+        }),
+      }),
+      mockEnv
+    );
+    assert.equal(blockedRes.status, 400);
+    mockDb.delete(`blocks/${bobUid}_${aliceUid}`);
+
+    // 4. IMAGE message with clientMessageId + sequential duplicate retry -> single deduction, single unread, single notif
+    const imgClientMsgId = "cmsg_image_once_001";
+    const imgRes1 = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetUserId: bobUid,
+          text: "Look at this!",
+          type: "IMAGE",
+          mediaUrl: "https://res.cloudinary.com/demo/image/upload/v1/sample.jpg",
+          clientMessageId: imgClientMsgId,
+        }),
+      }),
+      mockEnv
+    );
+    assert.equal(imgRes1.status, 200);
+    const imgBody1 = await imgRes1.json();
+    assert.equal(imgBody1.duplicate, false);
+    assert.equal(imgBody1.dailyMessagesSentCount, 1);
+    assert.equal(imgBody1.remainingMessages, 19);
+
+    const imgDoc = mockDb.get(`conversations/${aliceUid}_${bobUid}/messages/${imgBody1.messageId}`);
+    assert.equal(imgDoc.type, "IMAGE");
+    assert.equal(imgDoc.mediaUrl, "https://res.cloudinary.com/demo/image/upload/v1/sample.jpg");
+    assert.equal(imgDoc.messageText, "Look at this!");
+    assert.deepEqual(mockDb.get(`conversations/${aliceUid}_${bobUid}`).unreadCounts[bobUid], { integerValue: "1" });
+
+    const imgRes2 = await worker.fetch(
+      new Request("http://localhost/api/v1/sendChatMessageSecure", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targetUserId: bobUid,
+          text: "Look at this!",
+          type: "IMAGE",
+          mediaUrl: "https://res.cloudinary.com/demo/image/upload/v1/sample.jpg",
+          clientMessageId: imgClientMsgId,
+        }),
+      }),
+      mockEnv
+    );
+    assert.equal(imgRes2.status, 200);
+    const imgBody2 = await imgRes2.json();
+    assert.equal(imgBody2.duplicate, true);
+    assert.equal(imgBody2.messageId, imgBody1.messageId);
+    assert.equal(imgBody2.dailyMessagesSentCount, 1);
+    assert.deepEqual(mockDb.get(`conversations/${aliceUid}_${bobUid}`).unreadCounts[bobUid], { integerValue: "1" });
+
+    // 5. Concurrent Promise.all with same clientMessageId under OCC conflict -> retries cleanly, only 1 charge & 1 FCM
+    const concurrentClientId = "cmsg_concurrent_occ_99";
+    const convPath = `conversations/${aliceUid}_${bobUid}`;
+    mockDb.set(convPath, {
+      ...mockDb.get(convPath),
+      unreadCounts: { [aliceUid]: 0, [bobUid]: 1 },
+    });
+    const docVersions = new Map();
+    const activeTxMap = new Map();
+    let txCounter = 0;
+    let commitSuccessCount = 0;
+    let commitConflictCount = 0;
+    let fcmSendCount = 0;
+    let initialReads = 0;
+    let releaseBarrier;
+    const barrier = new Promise((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    function unmarshalValue(val) {
+      if (!val || typeof val !== "object") return val;
+      if ("stringValue" in val) return val.stringValue;
+      if ("integerValue" in val) return parseInt(val.integerValue, 10);
+      if ("booleanValue" in val) return val.booleanValue;
+      if ("doubleValue" in val) return val.doubleValue;
+      if ("nullValue" in val) return null;
+      if ("arrayValue" in val) return (val.arrayValue.values || []).map(unmarshalValue);
+      if ("mapValue" in val) return unmarshalMap(val.mapValue.fields || {});
+      return val;
+    }
+    function unmarshalMap(fields = {}) {
+      const out = {};
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = unmarshalValue(v);
+      }
+      return out;
+    }
+
+    _setFirestoreDriverForTesting({
+      async beginTransaction() {
+        const id = `chat_occ_tx_${++txCounter}`;
+        activeTxMap.set(id, { id, readVersions: new Map() });
+        return id;
+      },
+      async getDocument(docPath, txIdParam) {
+        const ver = docVersions.get(docPath) || 0;
+        if (txIdParam && activeTxMap.has(txIdParam)) {
+          const txObj = activeTxMap.get(txIdParam);
+          if (!txObj.readVersions.has(docPath)) {
+            txObj.readVersions.set(docPath, ver);
+          }
+          if (
+            (txIdParam === "chat_occ_tx_1" || txIdParam === "chat_occ_tx_2") &&
+            docPath === convPath
+          ) {
+            initialReads += 1;
+            if (initialReads >= 2) releaseBarrier();
+          }
+        }
+        if (!mockDb.has(docPath)) return null;
+        return { name: docPath, data: JSON.parse(JSON.stringify(mockDb.get(docPath))) };
+      },
+      async commitWrites(writes, txIdParam) {
+        if (txIdParam === "chat_occ_tx_1" || txIdParam === "chat_occ_tx_2") {
+          await barrier;
+        }
+        if (txIdParam && activeTxMap.has(txIdParam)) {
+          const txObj = activeTxMap.get(txIdParam);
+          for (const [path, snapVer] of txObj.readVersions.entries()) {
+            const curVer = docVersions.get(path) || 0;
+            if (curVer !== snapVer) {
+              activeTxMap.delete(txIdParam);
+              commitConflictCount += 1;
+              const err = new Error(`Transaction conflict on ${path} (HTTP 409 ABORTED)`);
+              err.statusCode = 409;
+              err.firestoreStatus = "ABORTED";
+              throw err;
+            }
+          }
+          activeTxMap.delete(txIdParam);
+        }
+        commitSuccessCount += 1;
+        for (const w of writes) {
+          if (w.update) {
+            const docPath = w.update.name.replace(/^projects\/[^/]+\/databases\/\(default\)\/documents\//, "");
+            const existing = mockDb.get(docPath) || {};
+            const unmarshalled = unmarshalMap(w.update.fields || {});
+            mockDb.set(docPath, { ...existing, ...unmarshalled });
+            docVersions.set(docPath, (docVersions.get(docPath) || 0) + 1);
+          }
+        }
+        return { writeResults: writes.map(() => ({ updateTime: new Date().toISOString() })) };
+      },
+      async sendFcmNotification() {
+        fcmSendCount += 1;
+        return true;
+      },
+    });
+
+    try {
+      const [cRes1, cRes2] = await Promise.all([
+        worker.fetch(
+          new Request("http://localhost/api/v1/sendChatMessageSecure", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              targetUserId: bobUid,
+              text: "Concurrent tap",
+              type: "TEXT",
+              clientMessageId: concurrentClientId,
+            }),
+          }),
+          mockEnv
+        ),
+        worker.fetch(
+          new Request("http://localhost/api/v1/sendChatMessageSecure", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              targetUserId: bobUid,
+              text: "Concurrent tap",
+              type: "TEXT",
+              clientMessageId: concurrentClientId,
+            }),
+          }),
+          mockEnv
+        ),
+      ]);
+
+      assert.equal(cRes1.status, 200);
+      assert.equal(cRes2.status, 200);
+      const cBody1 = await cRes1.json();
+      const cBody2 = await cRes2.json();
+      assert.equal(cBody1.messageId, cBody2.messageId);
+      assert.deepEqual([cBody1.duplicate, cBody2.duplicate].sort(), [false, true]);
+      assert.equal(commitSuccessCount, 1);
+      assert.equal(commitConflictCount, 1);
+      assert.equal(fcmSendCount, 1);
+      assert.equal(mockDb.get(`users/${aliceUid}/usage/current`).dailyMessagesSentCount, 2);
+      assert.equal(mockDb.get(convPath).unreadCounts[bobUid], 2);
+    } finally {
+      setupMockFirestoreDriver();
+    }
+  });
 });
+
 
 
