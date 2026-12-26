@@ -18,7 +18,11 @@ import {
   _setCustomGoogleOidcJwksFetcherForTesting,
   _clearBillingRateLimitForTesting,
 } from "../src/billing.js";
-import { _setCustomAdmobKeyFetcherForTesting } from "../src/admob.js";
+import {
+  _setCustomAdmobKeyFetcherForTesting,
+  ADMOB_TIMESTAMP_MAX_AGE_MS,
+  ADMOB_TIMESTAMP_MAX_FUTURE_SKEW_MS,
+} from "../src/admob.js";
 import { _setCustomIdentityToolkitFetcherForTesting } from "../src/admin.js";
 import { _setCustomRateLimiterForTesting } from "../src/rateLimiter.js";
 import {
@@ -477,7 +481,7 @@ describe("Cloudflare Worker Backend Tests", () => {
 
     const ssvUrl = `http://localhost/api/v1/admobRewardedSsvCallback?ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
       `${sessionId}:charlie_ssv`
-    )}&signature=fake_sig&key_id=1234`;
+    )}&timestamp=${Date.now()}&transaction_id=tx_test6_ssv_1&signature=fake_sig&key_id=1234`;
 
     const ssvReq = new Request(ssvUrl, { method: "GET" });
     const ssvRes = await worker.fetch(ssvReq, mockEnv);
@@ -2466,7 +2470,7 @@ describe("Cloudflare Worker Backend Tests", () => {
     // Wrong user SSV callback rejected (403)
     const wrongUserSsv = await worker.fetch(
       new Request(
-        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:partner_u2`)}&signature=sig&key_id=1234`
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:partner_u2`)}&timestamp=${now}&transaction_id=tx_test18_wrong_1&signature=sig&key_id=1234`
       ),
       mockEnv
     );
@@ -2475,7 +2479,7 @@ describe("Cloudflare Worker Backend Tests", () => {
     // Valid SSV callback grants +5 bonusMessagesCount
     const validSsv = await worker.fetch(
       new Request(
-        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:free_u1`)}&signature=sig&key_id=1234`
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:free_u1`)}&timestamp=${now}&transaction_id=tx_test18_msg_1&signature=sig&key_id=1234`
       ),
       mockEnv
     );
@@ -2485,7 +2489,7 @@ describe("Cloudflare Worker Backend Tests", () => {
     // Replay SSV callback is idempotent & does NOT double-credit
     const replaySsv = await worker.fetch(
       new Request(
-        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:free_u1`)}&signature=sig&key_id=1234`
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=3324514369&custom_data_param=${encodeURIComponent(`${msgSessionId}:free_u1`)}&timestamp=${now}&transaction_id=tx_test18_msg_1&signature=sig&key_id=1234`
       ),
       mockEnv
     );
@@ -2548,7 +2552,7 @@ describe("Cloudflare Worker Backend Tests", () => {
     ).sessionId;
     await worker.fetch(
       new Request(
-        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=5534983962&custom_data_param=${encodeURIComponent(`${swipeAdSessionId}:free_u1`)}&signature=sig&key_id=1234`
+        `http://localhost/api/v1/admobRewardedSsvCallback?ad_unit=5534983962&custom_data_param=${encodeURIComponent(`${swipeAdSessionId}:free_u1`)}&timestamp=${now}&transaction_id=tx_test18_swipe_1&signature=sig&key_id=1234`
       ),
       mockEnv
     );
@@ -2800,7 +2804,7 @@ describe("Cloudflare Worker Backend Tests", () => {
 
     const signedQuery = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
       `${sessionId}:spot_u1`
-    )}`;
+    )}&timestamp=${now}&transaction_id=tx_test20_spot_1`;
     const sigP1363 = new Uint8Array(
       await crypto.subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },
@@ -2823,7 +2827,7 @@ describe("Cloudflare Worker Backend Tests", () => {
     // Unknown session MUST fail with 404
     const missingSessionQuery = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
       "nonexistent_sess_12345:spot_u1"
-    )}`;
+    )}&timestamp=${now}&transaction_id=tx_test20_missing_1`;
     const missingSig = toBase64Url(
       p1363ToDer(
         new Uint8Array(
@@ -2918,7 +2922,7 @@ describe("Cloudflare Worker Backend Tests", () => {
     );
     const abandonedQuery = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data_param=${encodeURIComponent(
       `${abandonedCreate.sessionId}:spot_u1`
-    )}`;
+    )}&timestamp=${now}&transaction_id=tx_test20_abandoned_1`;
     const abandonedSig = toBase64Url(
       p1363ToDer(
         new Uint8Array(
@@ -5055,7 +5059,7 @@ describe("Cloudflare Worker Backend Tests", () => {
 
       const expPrefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
         `${expSessionId}:${uid}`
-      )}`;
+      )}&timestamp=${now}&transaction_id=tx_test30_expired_1`;
       const expSig = toBase64Url(
         p1363ToDer(
           new Uint8Array(
@@ -5714,7 +5718,373 @@ describe("Cloudflare Worker Backend Tests", () => {
       setupMockFirestoreDriver();
     }
   });
+
+  test("34. Cloudinary Conversation Authorization Hardening — Rejects UID-Substring Bypass, Missing Profile, Inactive Match & Malformed IDs", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const envWithSecret = { ...mockEnv, CLOUDINARY_API_SECRET: "test_cloudinary_secret_hardening" };
+
+    const attackerUid = "attacker_cl_u1";
+    const aliceUid = "alice_cl_u2";
+    const bobUid = "bob_cl_u3";
+    const missingUid = "ghost_cl_u4";
+    const suspendedUid = "suspended_cl_u5";
+
+    const makeToken = (sub) =>
+      createSignedMockJwt({
+        iss: "https://securetoken.google.com/zivox-430e7",
+        aud: "zivox-430e7",
+        sub,
+        exp: nowSec + 3600,
+      });
+
+    const [attackerToken, aliceToken, missingToken, suspendedToken] = await Promise.all([
+      makeToken(attackerUid),
+      makeToken(aliceUid),
+      makeToken(missingUid),
+      makeToken(suspendedUid),
+    ]);
+
+    mockDb.set(`users/${attackerUid}`, { userId: attackerUid, name: "Attacker", isBanned: false, isSuspended: false });
+    mockDb.set(`users/${aliceUid}`, { userId: aliceUid, name: "Alice", isBanned: false, isSuspended: false });
+    mockDb.set(`users/${bobUid}`, { userId: bobUid, name: "Bob", isBanned: false, isSuspended: false });
+    mockDb.set(`users/${suspendedUid}`, { userId: suspendedUid, name: "Suspended", isBanned: false, isSuspended: true });
+    mockDb.delete(`users/${missingUid}`);
+
+    // Real conversation between alice & bob (attacker is NOT a participant)
+    const realConvId = `${aliceUid}_${bobUid}`;
+    mockDb.set(`conversations/${realConvId}`, {
+      conversationId: realConvId,
+      participantIds: [aliceUid, bobUid],
+    });
+
+    // Active match record for another pair where alice IS a participant
+    const activeMatchConvId = `${aliceUid}_partner_active`;
+    mockDb.set(`matches/${activeMatchConvId}`, {
+      matchId: activeMatchConvId,
+      participantIds: [aliceUid, "partner_active"],
+      status: "ACTIVE",
+    });
+
+    // Inactive / unmatched match record where attacker IS listed -> must be rejected
+    const inactiveMatchConvId = `${attackerUid}_${bobUid}`;
+    mockDb.set(`matches/${inactiveMatchConvId}`, {
+      matchId: inactiveMatchConvId,
+      participantIds: [attackerUid, bobUid],
+      status: "UNMATCHED",
+    });
+
+    // 1. Fabricated conversationId containing attacker's UID (e.g. prefix/suffix/substring injection) MUST fail (400)
+    for (const fabricatedId of [
+      `${attackerUid}_${aliceUid}_${bobUid}`,
+      `${aliceUid}_${bobUid}_${attackerUid}`,
+      `${attackerUid}_fake_conv`,
+    ]) {
+      const res = await worker.fetch(
+        new Request("http://localhost/api/v1/generateCloudinarySignature", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${attackerToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ uploadType: "chat", conversationId: fabricatedId }),
+        }),
+        envWithSecret
+      );
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.match(body.error, /not a participant/i);
+    }
+
+    // 2. Non-member attempting upload to existing conversation MUST fail (400)
+    const nonMemberRes = await worker.fetch(
+      new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${attackerToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "chat", conversationId: realConvId }),
+      }),
+      envWithSecret
+    );
+    assert.equal(nonMemberRes.status, 400);
+
+    // 3. Inactive / unmatched match record MUST fail (400)
+    const inactiveMatchRes = await worker.fetch(
+      new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${attackerToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "chat", conversationId: inactiveMatchConvId }),
+      }),
+      envWithSecret
+    );
+    assert.equal(inactiveMatchRes.status, 400);
+
+    // 4. Malformed / path-traversal conversationId MUST fail (400)
+    for (const malformedId of ["", "   ", "../evil", "a/b", `${aliceUid}?x=1`, "ab"]) {
+      const res = await worker.fetch(
+        new Request("http://localhost/api/v1/generateCloudinarySignature", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ uploadType: "chat", conversationId: malformedId }),
+        }),
+        envWithSecret
+      );
+      assert.equal(res.status, 400);
+    }
+
+    // 5. Missing user profile MUST fail (400) for both profile and chat uploads
+    for (const uploadBody of [
+      { uploadType: "profile" },
+      { uploadType: "chat", conversationId: realConvId },
+    ]) {
+      const res = await worker.fetch(
+        new Request("http://localhost/api/v1/generateCloudinarySignature", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${missingToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(uploadBody),
+        }),
+        envWithSecret
+      );
+      assert.equal(res.status, 400);
+      assert.match((await res.json()).error, /User profile not found/i);
+    }
+
+    // 6. Suspended account MUST fail (400)
+    const suspendedRes = await worker.fetch(
+      new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${suspendedToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "profile" }),
+      }),
+      envWithSecret
+    );
+    assert.equal(suspendedRes.status, 400);
+    assert.match((await suspendedRes.json()).error, /banned or suspended/i);
+
+    // 7. Real conversation participant & active match participant succeed with exact folder structure
+    const convOkRes = await worker.fetch(
+      new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "chat", conversationId: realConvId }),
+      }),
+      envWithSecret
+    );
+    assert.equal(convOkRes.status, 200);
+    const convOkData = await convOkRes.json();
+    assert.equal(convOkData.folder, `sparkmeet_chats/${realConvId}`);
+
+    const matchOkRes = await worker.fetch(
+      new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "chat", conversationId: activeMatchConvId }),
+      }),
+      envWithSecret
+    );
+    assert.equal(matchOkRes.status, 200);
+    assert.equal((await matchOkRes.json()).folder, `sparkmeet_chats/${activeMatchConvId}`);
+
+    // 8. Profile upload preserved cleanly
+    const profOkRes = await worker.fetch(
+      new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "profile" }),
+      }),
+      envWithSecret
+    );
+    assert.equal(profOkRes.status, 200);
+    assert.equal((await profOkRes.json()).folder, `sparkmeet_profiles/${aliceUid}`);
+  });
+
+  test("35. AdMob SSV Validation Hardening — Missing/Malformed transaction_id, Timestamp Validation, Replay & Premium Rejection", async () => {
+    const now = Date.now();
+    const nowSec = Math.floor(now / 1000);
+    const freeUid = "ssv_hard_free_u1";
+    const vipUid = "ssv_hard_vip_u2";
+
+    const makeToken = (sub) =>
+      createSignedMockJwt({
+        iss: "https://securetoken.google.com/zivox-430e7",
+        aud: "zivox-430e7",
+        sub,
+        exp: nowSec + 3600,
+      });
+
+    const [freeToken, vipToken] = await Promise.all([makeToken(freeUid), makeToken(vipUid)]);
+
+    mockDb.set(`users/${freeUid}`, { userId: freeUid, name: "Free Hardening", isPremium: false, isBanned: false });
+    mockDb.set(`users/${freeUid}/usage/current`, {
+      lastResetTimestamp: now,
+      dailySwipesCount: 50,
+      bonusSwipesCount: 0,
+      dailyMessagesSentCount: 0,
+      bonusMessagesCount: 0,
+    });
+    mockDb.set(`users/${vipUid}`, {
+      userId: vipUid,
+      name: "VIP Hardening",
+      isPremium: true,
+      premiumStatus: true,
+      premiumExpiryDate: now + 7 * 86400000,
+      isBanned: false,
+    });
+    mockDb.set(`users/${vipUid}/private/details`, {
+      userId: vipUid,
+      isPremium: true,
+      premiumStatus: true,
+      premiumExpiryDate: now + 7 * 86400000,
+    });
+
+    const s1Create = await (
+      await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose: "SWIPES" }),
+        }),
+        mockEnv
+      )
+    ).json();
+    assert.ok(s1Create.sessionId);
+
+    const ecKeyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"]
+    );
+    const spki = await crypto.subtle.exportKey("spki", ecKeyPair.publicKey);
+    const pem = `-----BEGIN PUBLIC KEY-----\n${btoa(String.fromCharCode(...new Uint8Array(spki)))}\n-----END PUBLIC KEY-----`;
+    _setCustomAdmobKeyFetcherForTesting(async () => [{ keyId: 3335741209, pem }]);
+
+    const buildSignedUrl = async (prefix) => {
+      const sigP1363 = new Uint8Array(
+        await crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          ecKeyPair.privateKey,
+          new TextEncoder().encode(prefix)
+        )
+      );
+      const sigB64Url = toBase64Url(sigP1363);
+      return `http://localhost/api/v1/admobRewardedSsvCallback?${prefix}&signature=${sigB64Url}&key_id=3335741209`;
+    };
+
+    try {
+      // 1. Missing or malformed transaction_id -> 400 and zero reward
+      for (const txPart of [
+        "",
+        "&transaction_id=",
+        "&transaction_id=   ",
+        "&transaction_id=../bad_tx",
+        "&transaction_id=bad/tx",
+        "&transaction_id=bad%20tx",
+      ]) {
+        const prefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+          `${s1Create.sessionId}:${freeUid}`
+        )}&reward_amount=5&reward_item=swipes&timestamp=${now}${txPart}&user_id=${freeUid}`;
+        const res = await worker.fetch(new Request(await buildSignedUrl(prefix)), mockEnv);
+        assert.equal(res.status, 400);
+        assert.equal(mockDb.get(`users/${freeUid}/usage/current`).bonusSwipesCount, 0);
+      }
+
+      // 2. Missing, malformed, stale (older than max age), and excessively future timestamps -> 400 and zero reward
+      const staleTs = now - (ADMOB_TIMESTAMP_MAX_AGE_MS + 60_000);
+      const futureTs = now + ADMOB_TIMESTAMP_MAX_FUTURE_SKEW_MS + 60_000;
+      const epochSecTs = Math.floor(now / 1000);
+      for (const tsPart of [
+        "",
+        "&timestamp=",
+        "&timestamp=not_a_timestamp",
+        "&timestamp=1700000000000.5",
+        "&timestamp=-1700000000000",
+        "&timestamp=1e12",
+        `&timestamp=${epochSecTs}`, // seconds instead of ms -> stale
+        `&timestamp=${staleTs}`,
+        `&timestamp=${futureTs}`,
+      ]) {
+        const prefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+          `${s1Create.sessionId}:${freeUid}`
+        )}&reward_amount=5&reward_item=swipes${tsPart}&transaction_id=tx_ts_reject_1&user_id=${freeUid}`;
+        const res = await worker.fetch(new Request(await buildSignedUrl(prefix)), mockEnv);
+        assert.equal(res.status, 400);
+        assert.equal(mockDb.get(`users/${freeUid}/usage/current`).bonusSwipesCount, 0);
+      }
+
+      // 3. Valid signed callback grants exactly +5 swipes ONCE
+      const validTx = "tx_hardening_valid_1";
+      const validPrefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+        `${s1Create.sessionId}:${freeUid}`
+      )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=${validTx}&user_id=${freeUid}`;
+      const validUrl = await buildSignedUrl(validPrefix);
+
+      const okRes = await worker.fetch(new Request(validUrl), mockEnv);
+      assert.equal(okRes.status, 200);
+      assert.equal(await okRes.text(), "OK");
+      assert.equal(mockDb.get(`users/${freeUid}/usage/current`).bonusSwipesCount, 5);
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${s1Create.sessionId}`).status, "REWARDED");
+
+      // 4. Legitimate Google retry of same session/transaction returns HTTP 200 without double credit
+      const retryRes = await worker.fetch(new Request(validUrl), mockEnv);
+      assert.equal(retryRes.status, 200);
+      assert.equal(mockDb.get(`users/${freeUid}/usage/current`).bonusSwipesCount, 5);
+
+      // 5. Replayed transaction_id on a second PENDING session cannot grant another reward
+      const s2Create = await (
+        await worker.fetch(
+          new Request("http://localhost/api/v1/createRewardedAdSession", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${freeToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ purpose: "SWIPES" }),
+          }),
+          mockEnv
+        )
+      ).json();
+      const replayPrefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+        `${s2Create.sessionId}:${freeUid}`
+      )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=${validTx}&user_id=${freeUid}`;
+      const origWarn = console.warn;
+      console.warn = () => {};
+      let replayTxRes;
+      try {
+        replayTxRes = await worker.fetch(new Request(await buildSignedUrl(replayPrefix)), mockEnv);
+      } finally {
+        console.warn = origWarn;
+      }
+      assert.equal(replayTxRes.status, 200);
+      assert.equal(mockDb.get(`users/${freeUid}/usage/current`).bonusSwipesCount, 5);
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${s2Create.sessionId}`).status, "PENDING");
+
+      // 6. Premium user cannot create rewarded session (403) AND even if a PENDING session exists,
+      // SSV callback rejects Premium user (409) and grants zero bonus quota
+      const vipSessionCreateRes = await worker.fetch(
+        new Request("http://localhost/api/v1/createRewardedAdSession", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${vipToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ purpose: "SWIPES" }),
+        }),
+        mockEnv
+      );
+      assert.equal(vipSessionCreateRes.status, 403);
+
+      const vipSessionId = `ssv_vip_preexisting_${now}`;
+      mockDb.set(`rewarded_ad_sessions/${vipSessionId}`, {
+        sessionId: vipSessionId,
+        userId: vipUid,
+        purpose: "SWIPES",
+        rewardAmount: 5,
+        status: "PENDING",
+        createdAt: now,
+        expiresAt: now + 15 * 60 * 1000,
+      });
+      const vipPrefix = `ad_network=5450213213286189855&ad_unit=3324514369&custom_data=${encodeURIComponent(
+        `${vipSessionId}:${vipUid}`
+      )}&reward_amount=5&reward_item=swipes&timestamp=${now}&transaction_id=tx_vip_blocked_1&user_id=${vipUid}`;
+      const vipSsvRes = await worker.fetch(new Request(await buildSignedUrl(vipPrefix)), mockEnv);
+      assert.equal(vipSsvRes.status, 409);
+      assert.equal(mockDb.get(`users/${vipUid}/usage/current`), undefined);
+      assert.equal(mockDb.get(`rewarded_ad_sessions/${vipSessionId}`).status, "PENDING");
+    } finally {
+      _setCustomAdmobKeyFetcherForTesting(null);
+    }
+  });
 });
+
 
 
 

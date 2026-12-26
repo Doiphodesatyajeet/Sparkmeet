@@ -24,6 +24,10 @@ const DEFAULT_ADMOB_KEY_SERVER_URL =
 const SPOTLIGHT_BOOST_MINUTES = 30;
 const VALID_REWARDED_PURPOSES = ["SWIPES", "MESSAGES", "SPOTLIGHT"];
 const MAX_SSV_TX_ATTEMPTS = 3;
+export const ADMOB_TIMESTAMP_MAX_AGE_MS = 60 * 60 * 1000; // 1 hour window for legitimate SSV retries
+export const ADMOB_TIMESTAMP_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000; // 5 minutes max clock skew
+const SAFE_SSV_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
+const SAFE_SSV_TX_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 // Explicit allowlist for SparkMeet's two configured rewarded ad units (see AdMobManager.kt).
 // Official Google AdMob SSV callbacks send numeric ad_unit IDs (after '/'); the full
@@ -414,27 +418,79 @@ export async function handleAdmobRewardedSsvCallback(env, requestUrl) {
 
   const { rawContentToVerify, signature, keyId, signedParams } = parsed;
   const adUnit = (signedParams.ad_unit || "").trim();
-  const customData = signedParams.custom_data_param || signedParams.custom_data || "";
+  const customDataParam =
+    typeof signedParams.custom_data_param === "string" ? signedParams.custom_data_param.trim() : "";
+  const customDataPlain =
+    typeof signedParams.custom_data === "string" ? signedParams.custom_data.trim() : "";
   const callbackUserId = (signedParams.user_id || "").trim();
   const transactionId = (signedParams.transaction_id || "").trim();
+  const rawTimestamp = (signedParams.timestamp || "").trim();
 
-  if (!signature || !keyId || !customData || !adUnit) {
+  if (!signature || !keyId || (!customDataParam && !customDataPlain) || !adUnit) {
     return new Response("Missing required AdMob SSV parameters", { status: 400 });
   }
+
+  if (!/^\d{1,20}$/.test(keyId)) {
+    return new Response("Invalid AdMob SSV key_id", { status: 400 });
+  }
+
+  if (customDataParam && customDataPlain && customDataParam !== customDataPlain) {
+    return new Response("Conflicting custom_data parameters", { status: 400 });
+  }
+  const customData = customDataParam || customDataPlain;
 
   if (!ALLOWED_REWARDED_AD_UNITS.has(adUnit)) {
     return new Response("Unexpected AdMob rewarded ad unit", { status: 403 });
   }
 
+  if (!transactionId) {
+    return new Response("Missing required AdMob SSV transaction_id", { status: 400 });
+  }
+  if (transactionId.includes("..") || !SAFE_SSV_TX_ID_PATTERN.test(transactionId)) {
+    return new Response("Invalid AdMob SSV transaction_id", { status: 400 });
+  }
+
+  if (!rawTimestamp) {
+    return new Response("Missing required AdMob SSV timestamp", { status: 400 });
+  }
+  if (!/^\d{1,16}$/.test(rawTimestamp)) {
+    return new Response("Invalid AdMob SSV timestamp format", { status: 400 });
+  }
+  const callbackTimestampMs = Number(rawTimestamp);
+  if (!Number.isSafeInteger(callbackTimestampMs) || callbackTimestampMs <= 0) {
+    return new Response("Invalid AdMob SSV timestamp format", { status: 400 });
+  }
+  const nowMs = Date.now();
+  if (callbackTimestampMs > nowMs + ADMOB_TIMESTAMP_MAX_FUTURE_SKEW_MS) {
+    return new Response("AdMob SSV callback timestamp is too far in the future", { status: 400 });
+  }
+  if (nowMs - callbackTimestampMs > ADMOB_TIMESTAMP_MAX_AGE_MS) {
+    return new Response("AdMob SSV callback timestamp has expired", { status: 400 });
+  }
+
+  if (Object.prototype.hasOwnProperty.call(signedParams, "reward_amount")) {
+    const rawRewardAmount = String(signedParams.reward_amount || "").trim();
+    if (!/^[1-9]\d{0,9}$/.test(rawRewardAmount)) {
+      return new Response("Invalid AdMob SSV reward_amount", { status: 400 });
+    }
+  }
+
   // custom_data format is: "${sessionId}:${userId}"
   const sepIdx = customData.indexOf(":");
-  if (sepIdx === -1) {
+  if (sepIdx === -1 || sepIdx !== customData.lastIndexOf(":")) {
     return new Response("Invalid custom_data_param format", { status: 400 });
   }
 
   const sessionId = customData.slice(0, sepIdx).trim();
   const userId = customData.slice(sepIdx + 1).trim();
-  if (!sessionId || !userId) {
+  if (
+    !sessionId ||
+    !userId ||
+    sessionId.includes("..") ||
+    userId.includes("..") ||
+    !SAFE_SSV_ID_PATTERN.test(sessionId) ||
+    !SAFE_SSV_ID_PATTERN.test(userId)
+  ) {
     return new Response("Invalid custom_data_param format", { status: 400 });
   }
   if (callbackUserId && callbackUserId !== userId) {
@@ -536,22 +592,19 @@ export async function handleAdmobRewardedSsvCallback(env, requestUrl) {
   }
 
   // 4. Atomic transaction with conflict retry: Verify session is PENDING, credit bonus quota or Spotlight, mark REWARDED
-  const safeTxLockKey = transactionId ? transactionId.replace(/[^a-zA-Z0-9._:-]/g, "_") : "";
+  const safeTxLockKey = transactionId.replace(/[^a-zA-Z0-9._:-]/g, "_");
   for (let attempt = 1; attempt <= MAX_SSV_TX_ATTEMPTS; attempt++) {
     const tx = await beginTransaction(env);
 
     const [sessionDoc, txLockDoc] = await Promise.all([
       getDocument(env, `rewarded_ad_sessions/${sessionId}`, tx),
-      safeTxLockKey ? getDocument(env, `system_locks/admob_ssv_tx_${safeTxLockKey}`, tx) : Promise.resolve(null),
+      getDocument(env, `system_locks/admob_ssv_tx_${safeTxLockKey}`, tx),
     ]);
     if (!sessionDoc?.data) {
       return new Response("Session not found", { status: 404 });
     }
 
     const session = sessionDoc.data;
-    if (session.status === "REWARDED") {
-      return new Response("OK (already rewarded)", { status: 200 });
-    }
     if (txLockDoc?.data) {
       if (txLockDoc.data.sessionId === sessionId) {
         return new Response("OK (already rewarded)", { status: 200 });
@@ -569,6 +622,9 @@ export async function handleAdmobRewardedSsvCallback(env, requestUrl) {
         })
       );
       return new Response("OK (duplicate transaction_id ignored)", { status: 200 });
+    }
+    if (session.status === "REWARDED") {
+      return new Response("OK (already rewarded)", { status: 200 });
     }
 
     if (session.status !== "PENDING") {

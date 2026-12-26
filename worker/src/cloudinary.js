@@ -68,40 +68,52 @@ export async function handleGenerateCloudinarySignature(env, request, authUser, 
     throw new Error("Invalid or missing uploadType. Expected 'profile' or 'chat'.");
   }
 
-  // 1. Check account ban status
-  const userDocPath = `users/${authUser.uid}`;
+  // 1. Check user profile existence and account ban/suspension status
+  const callerUid = typeof authUser?.uid === "string" ? authUser.uid.trim() : "";
+  if (!callerUid || callerUid.includes("..") || callerUid.includes("/")) {
+    throw new Error("Invalid authenticated user ID.");
+  }
+
+  const userDocPath = `users/${callerUid}`;
   const userDoc = await getDocument(env, userDocPath);
-  if (userDoc && userDoc.data) {
-    if (userDoc.data.isBanned === true || userDoc.data.isSuspended === true) {
-      throw new Error("Account is banned or suspended. Uploads are prohibited.");
-    }
+  if (!userDoc || !userDoc.data) {
+    throw new Error("User profile not found.");
+  }
+  if (userDoc.data.isBanned === true || userDoc.data.isSuspended === true) {
+    throw new Error("Account is banned or suspended. Uploads are prohibited.");
   }
 
   // 2. Rate limiting per user and upload type
   const endpointKey = `upload_${uploadType}`;
   const limit = uploadType === "profile" ? 10 : 30; // 10 profile uploads / min, 30 chat uploads / min
   const windowMs = 60 * 1000;
-  await enforceDistributedRateLimit(env, endpointKey, authUser.uid, limit, windowMs);
+  await enforceDistributedRateLimit(env, endpointKey, callerUid, limit, windowMs);
 
   // 3. Derive folder and public_id server-side
   let folder = "";
   if (uploadType === "profile") {
-    folder = `sparkmeet_profiles/${authUser.uid}`;
+    folder = `sparkmeet_profiles/${callerUid}`;
   } else if (uploadType === "chat") {
-    const conversationId = (body.conversationId || "").trim();
-    if (!conversationId) {
-      throw new Error("conversationId is required for chat uploads.");
+    const rawConversationId = body.conversationId;
+    const conversationId = typeof rawConversationId === "string" ? rawConversationId.trim() : "";
+    const CONVERSATION_ID_PATTERN = /^[A-Za-z0-9_.-]{3,160}$/;
+    if (
+      !conversationId ||
+      conversationId.includes("..") ||
+      !CONVERSATION_ID_PATTERN.test(conversationId)
+    ) {
+      throw new Error("Invalid or missing conversationId for chat uploads.");
     }
 
-    // Verify conversation membership in Firestore (check conversation or match doc)
+    // Verify conversation membership in Firestore (check conversation or active match doc)
     const convDocPath = `conversations/${conversationId}`;
     const matchDocPath = `matches/${conversationId}`;
-    
+
     let isParticipant = false;
     const convDoc = await getDocument(env, convDocPath);
     if (convDoc && convDoc.data) {
       const participants = convDoc.data.participantIds || convDoc.data.participants || [];
-      if (Array.isArray(participants) && participants.includes(authUser.uid)) {
+      if (Array.isArray(participants) && participants.includes(callerUid)) {
         isParticipant = true;
       }
     }
@@ -109,17 +121,16 @@ export async function handleGenerateCloudinarySignature(env, request, authUser, 
     if (!isParticipant) {
       const matchDoc = await getDocument(env, matchDocPath);
       if (matchDoc && matchDoc.data) {
+        const matchStatus =
+          typeof matchDoc.data.status === "string" ? matchDoc.data.status.trim().toUpperCase() : "";
         const participants = matchDoc.data.participantIds || matchDoc.data.participants || [];
-        if (Array.isArray(participants) && participants.includes(authUser.uid)) {
+        if (
+          matchStatus === "ACTIVE" &&
+          Array.isArray(participants) &&
+          participants.includes(callerUid)
+        ) {
           isParticipant = true;
         }
-      }
-    }
-
-    if (!isParticipant) {
-      // Allow if conversationId contains authUser.uid (e.g. sender_receiver convention)
-      if (conversationId.includes(authUser.uid)) {
-        isParticipant = true;
       }
     }
 
