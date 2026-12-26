@@ -152,6 +152,26 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
     private val _chatAccessDenied = MutableStateFlow(false)
     val chatAccessDenied: StateFlow<Boolean> = _chatAccessDenied.asStateFlow()
 
+    private data class PendingTextMessageKey(
+        val senderUid: String,
+        val partnerUid: String,
+        val text: String
+    )
+
+    private data class PendingImageMessageKey(
+        val senderUid: String,
+        val partnerUid: String,
+        val imageUri: String
+    )
+
+    private var pendingTextKey: PendingTextMessageKey? = null
+    private var pendingTextClientMessageId: String? = null
+    private var pendingImageKey: PendingImageMessageKey? = null
+    private var pendingImageClientMessageId: String? = null
+
+    private fun generateClientMessageId(): String =
+        "cmsg_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+
     fun clearChatAccessDenied() {
         _chatAccessDenied.value = false
     }
@@ -177,10 +197,18 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
                 _chatAccessDenied.value = false
                 _isSendingText.value = false
                 _isSendingMedia.value = false
+                pendingTextKey = null
+                pendingTextClientMessageId = null
+                pendingImageKey = null
+                pendingImageClientMessageId = null
             }
             return
         }
         boundUid = uid
+        pendingTextKey = null
+        pendingTextClientMessageId = null
+        pendingImageKey = null
+        pendingImageClientMessageId = null
         ensureConnectionsObserved(uid)
         conversationsJob?.cancel()
         conversationsJob = viewModelScope.launch {
@@ -372,7 +400,19 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isSendingText.value) return
         _isSendingText.value = true
         typingController.clearTypingNow()
-        val clientMessageId = "cmsg_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+        val pendingKey = PendingTextMessageKey(
+            senderUid = sender.userId,
+            partnerUid = partnerUid,
+            text = cleanText
+        )
+        val clientMessageId = if (pendingTextKey == pendingKey && !pendingTextClientMessageId.isNullOrBlank()) {
+            pendingTextClientMessageId!!
+        } else {
+            generateClientMessageId().also { generated ->
+                pendingTextKey = pendingKey
+                pendingTextClientMessageId = generated
+            }
+        }
         viewModelScope.launch {
             try {
                 val isConnected = partnerUid !in _blockedIds.value && (
@@ -391,6 +431,10 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
                     onQuotaResult = onQuotaUpdated
                 )
                 if (res.isSuccess) {
+                    if (pendingTextKey == pendingKey && pendingTextClientMessageId == clientMessageId) {
+                        pendingTextKey = null
+                        pendingTextClientMessageId = null
+                    }
                     SparkSoundManager.playMessageSendSound(getApplication())
                     onSuccess()
                 } else {
@@ -419,7 +463,19 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isSendingMedia.value) return
         _isSendingMedia.value = true
         typingController.clearTypingNow()
-        val clientMessageId = "cmsg_${java.util.UUID.randomUUID().toString().replace("-", "")}"
+        val pendingKey = PendingImageMessageKey(
+            senderUid = sender.userId,
+            partnerUid = partnerUid,
+            imageUri = imageUri.toString()
+        )
+        val clientMessageId = if (pendingImageKey == pendingKey && !pendingImageClientMessageId.isNullOrBlank()) {
+            pendingImageClientMessageId!!
+        } else {
+            generateClientMessageId().also { generated ->
+                pendingImageKey = pendingKey
+                pendingImageClientMessageId = generated
+            }
+        }
         viewModelScope.launch {
             try {
                 val isConnected = partnerUid !in _blockedIds.value && (
@@ -438,6 +494,10 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
                     onQuotaResult = onQuotaUpdated
                 )
                 if (res.isSuccess) {
+                    if (pendingImageKey == pendingKey && pendingImageClientMessageId == clientMessageId) {
+                        pendingImageKey = null
+                        pendingImageClientMessageId = null
+                    }
                     SparkSoundManager.playMessageSendSound(getApplication())
                     onSuccess()
                 } else {
@@ -455,6 +515,15 @@ class MessagingViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onDraftTextChanged(myUid: String, draft: String) {
+        val currentPending = pendingTextKey
+        if (!_isSendingText.value &&
+            currentPending != null &&
+            (currentPending.senderUid == myUid || myUid.isBlank()) &&
+            draft.trim() != currentPending.text
+        ) {
+            pendingTextKey = null
+            pendingTextClientMessageId = null
+        }
         val convId = _activeConversationId.value
         if (convId.isBlank() || myUid.isBlank()) return
         typingController.onDraftChanged(draft)

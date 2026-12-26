@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -46,6 +47,7 @@ import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -54,6 +56,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -477,5 +480,291 @@ class ChatAndAdHardeningTest {
         } finally {
             adMobManager.updateEntitlementStatus(prevStatus)
         }
+    }
+
+    @Test
+    fun sendText_timeoutAfterWorkerSave_reusesClientMessageId_deduplicatesAndAllocatesNewIdForNewMessage() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MessagingViewModel(app)
+        val sender = UserProfile(userId = "u_retry", name = "Aarav")
+
+        var remainingQuota = 20
+        var dailySent = 0
+        var quotaDeductions = 0
+        val savedMessagesByClientId = linkedMapOf<String, String>()
+        val seenClientIds = mutableListOf<String>()
+        var failWithTimeoutOnNextCall = true
+
+        val client = buildClient { req, _, body ->
+            val clientMsgId = body.optString("clientMessageId", "")
+            val text = body.optString("text", "")
+            assertTrue(clientMsgId.isNotBlank())
+            seenClientIds.add(clientMsgId)
+
+            val alreadySaved = savedMessagesByClientId.containsKey(clientMsgId)
+            if (!alreadySaved) {
+                savedMessagesByClientId[clientMsgId] = text
+                dailySent += 1
+                remainingQuota -= 1
+                quotaDeductions += 1
+            }
+
+            if (failWithTimeoutOnNextCall) {
+                failWithTimeoutOnNextCall = false
+                throw SocketTimeoutException("Simulated lost response after Worker save")
+            }
+
+            jsonResponse(
+                req,
+                200,
+                """
+                {
+                  "success": true,
+                  "duplicate": $alreadySaved,
+                  "messageId": "cm_u_retry_$clientMsgId",
+                  "conversationId": "partner_u_retry",
+                  "isPremium": false,
+                  "dailyMessagesLimit": 20,
+                  "dailyMessagesSentCount": $dailySent,
+                  "bonusMessagesCount": 0,
+                  "remainingMessages": $remainingQuota
+                }
+                """.trimIndent()
+            )
+        }
+
+        val monetizationRepo = MonetizationRepository(
+            workerBaseUrl = "https://worker.test.invalid",
+            httpClient = client,
+            ioDispatcher = Dispatchers.IO,
+            idTokenProvider = FirebaseIdTokenProvider { "jwt_retry" }
+        )
+        vm.chatRepository = ChatRepository(
+            context = app,
+            monetizationRepository = monetizationRepo
+        ).apply {
+            mutualConnectionOverride = { _, _ -> true }
+        }
+
+        fun awaitTextIdle() {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (vm.isSendingText.value && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20L)
+                ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+            }
+            assertFalse(vm.isSendingText.value)
+        }
+
+        val errors = mutableListOf<String>()
+        var successCount = 0
+        var lastQuotaResult: SendMessageSecureResult? = null
+
+        // 1. Worker saves the message + deducts quota, but client receives timeout
+        vm.sendText(
+            sender = sender,
+            partnerUid = "partner",
+            text = "Hello there",
+            onQuotaUpdated = { lastQuotaResult = it },
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitTextIdle()
+        assertEquals(1, errors.size)
+        assertEquals(0, successCount)
+        assertEquals(1, savedMessagesByClientId.size)
+        assertEquals(1, quotaDeductions)
+        assertEquals(19, remainingQuota)
+
+        // 2. Retry same pending message -> must reuse the same clientMessageId, return duplicate=true, no extra message/quota deduction
+        vm.sendText(
+            sender = sender,
+            partnerUid = "partner",
+            text = "Hello there",
+            onQuotaUpdated = { lastQuotaResult = it },
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitTextIdle()
+        assertEquals(1, successCount)
+        assertEquals(2, seenClientIds.size)
+        assertEquals(seenClientIds[0], seenClientIds[1])
+        assertEquals(1, savedMessagesByClientId.size)
+        assertEquals(1, quotaDeductions)
+        assertEquals(19, remainingQuota)
+        assertEquals(true, lastQuotaResult?.duplicate)
+        assertEquals(19, lastQuotaResult?.remainingMessages)
+
+        // 3. After confirmed success, composing a new message (even identical text) must allocate a fresh clientMessageId
+        vm.sendText(
+            sender = sender,
+            partnerUid = "partner",
+            text = "Hello there",
+            onQuotaUpdated = { lastQuotaResult = it },
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitTextIdle()
+        assertEquals(2, successCount)
+        assertEquals(3, seenClientIds.size)
+        assertNotEquals(seenClientIds[0], seenClientIds[2])
+        assertEquals(2, savedMessagesByClientId.size)
+        assertEquals(2, quotaDeductions)
+        assertEquals(18, remainingQuota)
+
+        // 4. Timeout followed by user clearing/editing draft via onDraftTextChanged generates a new clientMessageId
+        failWithTimeoutOnNextCall = true
+        vm.sendText(
+            sender = sender,
+            partnerUid = "partner",
+            text = "Temporary draft",
+            onQuotaUpdated = { lastQuotaResult = it },
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitTextIdle()
+        assertEquals(4, seenClientIds.size)
+
+        vm.onDraftTextChanged(sender.userId, "")
+        vm.onDraftTextChanged(sender.userId, "Temporary draft")
+        vm.sendText(
+            sender = sender,
+            partnerUid = "partner",
+            text = "Temporary draft",
+            onQuotaUpdated = { lastQuotaResult = it },
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitTextIdle()
+        assertEquals(5, seenClientIds.size)
+        assertNotEquals(seenClientIds[3], seenClientIds[4])
+    }
+
+    @Test
+    fun sendImage_timeoutAfterWorkerSave_reusesClientMessageId_deduplicatesAndAllocatesNewIdForNewImage() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MessagingViewModel(app)
+        val sender = UserProfile(userId = "u_img", name = "Aarav")
+        val photoUri1 = Uri.parse("content://media/picker/101")
+        val photoUri2 = Uri.parse("content://media/picker/202")
+
+        var remainingQuota = 20
+        var dailySent = 0
+        var quotaDeductions = 0
+        val savedMessagesByClientId = linkedMapOf<String, String>()
+        val seenClientIds = mutableListOf<String>()
+        var failWithTimeoutOnNextCall = true
+
+        val client = buildClient { req, _, body ->
+            val clientMsgId = body.optString("clientMessageId", "")
+            val mediaUrl = body.optString("mediaUrl", "")
+            assertEquals("IMAGE", body.optString("type", ""))
+            assertTrue(clientMsgId.isNotBlank())
+            seenClientIds.add(clientMsgId)
+
+            val alreadySaved = savedMessagesByClientId.containsKey(clientMsgId)
+            if (!alreadySaved) {
+                savedMessagesByClientId[clientMsgId] = mediaUrl
+                dailySent += 1
+                remainingQuota -= 1
+                quotaDeductions += 1
+            }
+
+            if (failWithTimeoutOnNextCall) {
+                failWithTimeoutOnNextCall = false
+                throw SocketTimeoutException("Simulated lost response after Worker image save")
+            }
+
+            jsonResponse(
+                req,
+                200,
+                """
+                {
+                  "success": true,
+                  "duplicate": $alreadySaved,
+                  "messageId": "cm_u_img_$clientMsgId",
+                  "conversationId": "partner_u_img",
+                  "isPremium": false,
+                  "dailyMessagesLimit": 20,
+                  "dailyMessagesSentCount": $dailySent,
+                  "bonusMessagesCount": 0,
+                  "remainingMessages": $remainingQuota
+                }
+                """.trimIndent()
+            )
+        }
+
+        val monetizationRepo = MonetizationRepository(
+            workerBaseUrl = "https://worker.test.invalid",
+            httpClient = client,
+            ioDispatcher = Dispatchers.IO,
+            idTokenProvider = FirebaseIdTokenProvider { "jwt_img_retry" }
+        )
+        vm.chatRepository = ChatRepository(
+            context = app,
+            monetizationRepository = monetizationRepo
+        ).apply {
+            mutualConnectionOverride = { _, _ -> true }
+            imageUploadOverride = { uri, _, _ ->
+                "https://res.cloudinary.com/demo/image/upload/${uri.lastPathSegment}.jpg"
+            }
+        }
+
+        fun awaitMediaIdle() {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (vm.isSendingMedia.value && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20L)
+                ShadowLooper.idleMainLooper(50L, TimeUnit.MILLISECONDS)
+            }
+            assertFalse(vm.isSendingMedia.value)
+        }
+
+        var successCount = 0
+        val errors = mutableListOf<String>()
+
+        // 1. Worker saves image message, client times out
+        vm.sendImage(
+            sender = sender,
+            partnerUid = "partner",
+            imageUri = photoUri1,
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitMediaIdle()
+        assertEquals(1, errors.size)
+        assertEquals(0, successCount)
+        assertEquals(1, savedMessagesByClientId.size)
+        assertEquals(1, quotaDeductions)
+
+        // 2. Retry same image -> reuses same clientMessageId, no duplicate message or quota deduction
+        vm.sendImage(
+            sender = sender,
+            partnerUid = "partner",
+            imageUri = photoUri1,
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitMediaIdle()
+        assertEquals(1, successCount)
+        assertEquals(2, seenClientIds.size)
+        assertEquals(seenClientIds[0], seenClientIds[1])
+        assertEquals(1, savedMessagesByClientId.size)
+        assertEquals(1, quotaDeductions)
+        assertEquals(19, remainingQuota)
+
+        // 3. New image after confirmed success -> gets a new clientMessageId
+        vm.sendImage(
+            sender = sender,
+            partnerUid = "partner",
+            imageUri = photoUri2,
+            onSuccess = { successCount++ },
+            onError = { errors.add(it) }
+        )
+        awaitMediaIdle()
+        assertEquals(2, successCount)
+        assertEquals(3, seenClientIds.size)
+        assertNotEquals(seenClientIds[0], seenClientIds[2])
+        assertEquals(2, savedMessagesByClientId.size)
+        assertEquals(2, quotaDeductions)
+        assertEquals(18, remainingQuota)
     }
 }

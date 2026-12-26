@@ -41,6 +41,7 @@ class ChatRepository(
     }
 
     internal var mutualConnectionOverride: (suspend (String, String) -> Boolean)? = null
+    internal var imageUploadOverride: (suspend (Uri, String, String) -> String?)? = null
 
     data class RawConversation(
         val conversationId: String,
@@ -192,12 +193,13 @@ class ChatRepository(
         if (!hasMutualConnection(sender.userId, receiverId)) {
             return Result.failure(IllegalStateException("Connect with this member first before sending a photo."))
         }
-        val uploadedUrl = MediaUploadHelper.uploadChatImage(
-            context = context,
-            imageUri = imageUri,
-            conversationId = convId,
-            userId = sender.userId
-        ) ?: return Result.failure(IllegalStateException("Could not upload photo. Please try again."))
+        val uploadedUrl = (imageUploadOverride?.invoke(imageUri, convId, sender.userId)
+            ?: MediaUploadHelper.uploadChatImage(
+                context = context,
+                imageUri = imageUri,
+                conversationId = convId,
+                userId = sender.userId
+            )) ?: return Result.failure(IllegalStateException("Could not upload photo. Please try again."))
 
         return sendMessageInternal(
             sender = sender,
