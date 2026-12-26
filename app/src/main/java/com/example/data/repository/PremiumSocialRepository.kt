@@ -9,12 +9,17 @@ import com.example.data.model.readString
 import com.example.data.model.toUserProfileSafe
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.ConcurrentHashMap
@@ -203,42 +208,72 @@ class PremiumSocialRepository(
     ): Flow<List<ProfileVisitor>> {
         if (myUid.isBlank() || !isActivePremium) return flowOf(emptyList())
         return callbackFlow {
-            val registration = firestore.collection("users")
-                .document(myUid)
-                .collection("profile_visitors")
-                .orderBy("visitedAt", Query.Direction.DESCENDING)
-                .limit(PAGE_LIMIT)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w(TAG, "observeProfileVisitors error: ${error.message}")
-                        trySend(emptyList())
-                        return@addSnapshotListener
-                    }
-                    val raw = snapshot?.documents?.mapNotNull { doc ->
-                        val data = doc.data ?: return@mapNotNull null
-                        ProfileVisitor(
-                            visitorId = data.readString("visitorId").ifBlank { doc.id },
-                            targetUserId = data.readString("targetUserId").ifBlank { myUid },
-                            visitorName = data.readString("visitorName"),
-                            visitorUsername = data.readString("visitorUsername"),
-                            visitorPhotoUrl = data.readString("visitorPhotoUrl"),
-                            visitedAt = data.readEpochMillis("visitedAt")
-                        )
-                    } ?: emptyList()
+            var registration: ListenerRegistration? = null
+            var retryJob: Job? = null
+            var retryCount = 0
 
-                    launch {
-                        val profiles = fetchPublicProfiles(raw.map { it.visitorId })
-                        trySend(
-                            PremiumSocialPrivacyFilter.filterVisitors(
-                                visitors = raw,
-                                myUid = myUid,
-                                blockedIds = blockedIds,
-                                publicProfilesById = profiles
+            fun attach() {
+                if (!isActive) return
+                registration?.remove()
+                registration = firestore.collection("users")
+                    .document(myUid)
+                    .collection("profile_visitors")
+                    .orderBy("visitedAt", Query.Direction.DESCENDING)
+                    .limit(PAGE_LIMIT)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            val code = (error as? FirebaseFirestoreException)?.code
+                            val isTransient =
+                                code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                                    code == FirebaseFirestoreException.Code.UNAVAILABLE
+                            if (isTransient && retryCount < 2) {
+                                retryCount += 1
+                                Log.w(TAG, "observeProfileVisitors transient error ($code), retrying #$retryCount")
+                                registration?.remove()
+                                registration = null
+                                retryJob?.cancel()
+                                retryJob = launch {
+                                    delay(1200L)
+                                    attach()
+                                }
+                                return@addSnapshotListener
+                            }
+                            Log.w(TAG, "observeProfileVisitors error: ${error.message}")
+                            trySend(emptyList())
+                            return@addSnapshotListener
+                        }
+                        retryCount = 0
+                        val raw = snapshot?.documents?.mapNotNull { doc ->
+                            val data = doc.data ?: return@mapNotNull null
+                            ProfileVisitor(
+                                visitorId = data.readString("visitorId").ifBlank { doc.id },
+                                targetUserId = data.readString("targetUserId").ifBlank { myUid },
+                                visitorName = data.readString("visitorName"),
+                                visitorUsername = data.readString("visitorUsername"),
+                                visitorPhotoUrl = data.readString("visitorPhotoUrl"),
+                                visitedAt = data.readEpochMillis("visitedAt")
                             )
-                        )
+                        } ?: emptyList()
+
+                        launch {
+                            val profiles = fetchPublicProfiles(raw.map { it.visitorId })
+                            trySend(
+                                PremiumSocialPrivacyFilter.filterVisitors(
+                                    visitors = raw,
+                                    myUid = myUid,
+                                    blockedIds = blockedIds,
+                                    publicProfilesById = profiles
+                                )
+                            )
+                        }
                     }
-                }
-            awaitClose { registration.remove() }
+            }
+
+            attach()
+            awaitClose {
+                retryJob?.cancel()
+                registration?.remove()
+            }
         }
     }
 
@@ -249,43 +284,73 @@ class PremiumSocialRepository(
     ): Flow<List<ProfileLike>> {
         if (myUid.isBlank() || !isActivePremium) return flowOf(emptyList())
         return callbackFlow {
-            val registration = firestore.collection("users")
-                .document(myUid)
-                .collection("profile_likes")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(PAGE_LIMIT)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.w(TAG, "observeIncomingProfileLikes error: ${error.message}")
-                        trySend(emptyList())
-                        return@addSnapshotListener
-                    }
-                    val raw = snapshot?.documents?.mapNotNull { doc ->
-                        val data = doc.data ?: return@mapNotNull null
-                        ProfileLike(
-                            likerId = data.readString("likerId").ifBlank { doc.id },
-                            targetUserId = data.readString("targetUserId").ifBlank { myUid },
-                            likerName = data.readString("likerName"),
-                            likerUsername = data.readString("likerUsername"),
-                            likerPhotoUrl = data.readString("likerPhotoUrl"),
-                            likerCity = data.readString("likerCity"),
-                            createdAt = data.readEpochMillis("createdAt")
-                        )
-                    } ?: emptyList()
+            var registration: ListenerRegistration? = null
+            var retryJob: Job? = null
+            var retryCount = 0
 
-                    launch {
-                        val profiles = fetchPublicProfiles(raw.map { it.likerId })
-                        trySend(
-                            PremiumSocialPrivacyFilter.filterProfileLikes(
-                                likes = raw,
-                                myUid = myUid,
-                                blockedIds = blockedIds,
-                                publicProfilesById = profiles
+            fun attach() {
+                if (!isActive) return
+                registration?.remove()
+                registration = firestore.collection("users")
+                    .document(myUid)
+                    .collection("profile_likes")
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(PAGE_LIMIT)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            val code = (error as? FirebaseFirestoreException)?.code
+                            val isTransient =
+                                code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                                    code == FirebaseFirestoreException.Code.UNAVAILABLE
+                            if (isTransient && retryCount < 2) {
+                                retryCount += 1
+                                Log.w(TAG, "observeIncomingProfileLikes transient error ($code), retrying #$retryCount")
+                                registration?.remove()
+                                registration = null
+                                retryJob?.cancel()
+                                retryJob = launch {
+                                    delay(1200L)
+                                    attach()
+                                }
+                                return@addSnapshotListener
+                            }
+                            Log.w(TAG, "observeIncomingProfileLikes error: ${error.message}")
+                            trySend(emptyList())
+                            return@addSnapshotListener
+                        }
+                        retryCount = 0
+                        val raw = snapshot?.documents?.mapNotNull { doc ->
+                            val data = doc.data ?: return@mapNotNull null
+                            ProfileLike(
+                                likerId = data.readString("likerId").ifBlank { doc.id },
+                                targetUserId = data.readString("targetUserId").ifBlank { myUid },
+                                likerName = data.readString("likerName"),
+                                likerUsername = data.readString("likerUsername"),
+                                likerPhotoUrl = data.readString("likerPhotoUrl"),
+                                likerCity = data.readString("likerCity"),
+                                createdAt = data.readEpochMillis("createdAt")
                             )
-                        )
+                        } ?: emptyList()
+
+                        launch {
+                            val profiles = fetchPublicProfiles(raw.map { it.likerId })
+                            trySend(
+                                PremiumSocialPrivacyFilter.filterProfileLikes(
+                                    likes = raw,
+                                    myUid = myUid,
+                                    blockedIds = blockedIds,
+                                    publicProfilesById = profiles
+                                )
+                            )
+                        }
                     }
-                }
-            awaitClose { registration.remove() }
+            }
+
+            attach()
+            awaitClose {
+                retryJob?.cancel()
+                registration?.remove()
+            }
         }
     }
 

@@ -9,12 +9,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -32,6 +32,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -41,6 +43,7 @@ import com.example.data.model.FriendRequest
 import com.example.data.model.SOCIAL_INTEREST_OPTIONS
 import com.example.data.model.UserProfile
 import com.example.ui.components.DevNoticeBanner
+import com.example.ui.components.DiscoverSwipeAction
 import com.example.ui.components.DiscoverUserCard
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.InterestChip
@@ -54,6 +57,7 @@ import com.example.ui.theme.PrimaryText
 import com.example.ui.theme.SecondaryGold
 import com.example.ui.theme.SecondaryText
 import com.example.ui.theme.SoftGold
+import kotlinx.coroutines.Deferred
 
 @Composable
 fun DiscoverScreen(
@@ -94,12 +98,16 @@ fun DiscoverScreen(
     onSwipeQuotaBlocked: (() -> Unit)? = null,
     onUpgradeClick: (() -> Unit)? = null,
     isSpotlightBusy: Boolean = false,
-    onRequestSpotlightBoost: (() -> Unit)? = null
+    onRequestSpotlightBoost: (() -> Unit)? = null,
+    onSwipeActionResult: ((target: UserProfile, action: DiscoverSwipeAction, onComplete: (Boolean) -> Unit) -> Unit)? = null,
+    onSwipeExitComplete: ((target: UserProfile, action: DiscoverSwipeAction) -> Unit)? = null,
+    onSwipeActionWithLifecycle: ((target: UserProfile, action: DiscoverSwipeAction, exitOrDisposedGate: Deferred<Unit>, onComplete: (Boolean) -> Unit) -> Unit)? = null
 ) {
     val isSpotlightActive = spotlightUntilMs > System.currentTimeMillis()
     val isSearchMode = searchQuery.isNotBlank()
     val displayedUsers = if (isSearchMode && searchResults != null) searchResults else users
     var isSearchExpanded by rememberSaveable { mutableStateOf(searchQuery.isNotEmpty()) }
+    var searchResultIndex by rememberSaveable(searchQuery, selectedInterest) { mutableIntStateOf(0) }
     val searchFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isSearchExpanded) {
@@ -374,205 +382,342 @@ fun DiscoverScreen(
                 modifier = Modifier.weight(1f)
             )
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 if (!isSearchMode && canShowAds) {
-                    item(key = "spotlight_card") {
-                        Card(
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = CardBackground),
-                            border = BorderStroke(1.dp, PrimaryGold.copy(alpha = 0.45f)),
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardBackground),
+                        border = BorderStroke(1.dp, PrimaryGold.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 600.dp)
+                    ) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 600.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Brush.linearGradient(DarkObsidianColors))
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.padding(16.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Default.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = SecondaryGold,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = if (isSpotlightActive) "Spotlight Active" else "Profile Spotlight",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = SoftGold
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(3.dp))
-                                        Text(
-                                            text = if (isSpotlightActive) {
-                                                "Your profile is highlighted to compatible members right now."
-                                            } else {
-                                                "Watch a short ad to highlight your profile for 30 min."
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = SecondaryText
-                                        )
-                                    }
-                                    if (!isSpotlightActive) {
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Button(
-                                            onClick = {
-                                                onRequestSpotlightBoost?.invoke()
-                                                    ?: onShowMessage("Profile Spotlight requires server-verified reward verification.")
-                                            },
-                                            enabled = !isSpotlightBusy,
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = PrimaryGold,
-                                                contentColor = PrimaryBackground
-                                            ),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("discover_spotlight_boost_button")
-                                        ) {
-                                            if (isSpotlightBusy) {
-                                                CircularProgressIndicator(
-                                                    color = PrimaryBackground,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Verifying...", fontWeight = FontWeight.Bold)
-                                            } else {
-                                                Text("Boost", fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (!isSearchMode && passedCount > 0 && onResetPassedProfiles != null) {
-                    item(key = "rewind_skipped_banner") {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = CardBackground,
-                            border = BorderStroke(1.dp, BorderColor),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 600.dp)
+                                .background(Brush.linearGradient(DarkObsidianColors))
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(
-                                    text = "$passedCount skipped profile${if (passedCount == 1) "" else "s"} hidden",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SecondaryText
-                                )
-                                TextButton(
-                                    onClick = onResetPassedProfiles,
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = null,
-                                        tint = SecondaryGold,
-                                        modifier = Modifier.size(16.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = SecondaryGold,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isSpotlightActive) "Spotlight Active" else "Profile Spotlight",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SoftGold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (isSpotlightActive) {
+                                            "Your profile is highlighted to compatible members right now."
+                                        } else {
+                                            "Watch a short ad to highlight your profile for 30 min."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SecondaryText,
+                                        maxLines = 2
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Rewind", color = SecondaryGold, fontWeight = FontWeight.SemiBold)
+                                }
+                                if (!isSpotlightActive) {
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Button(
+                                        onClick = {
+                                            onRequestSpotlightBoost?.invoke()
+                                                ?: onShowMessage("Profile Spotlight requires server-verified reward verification.")
+                                        },
+                                        enabled = !isSpotlightBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = PrimaryGold,
+                                            contentColor = PrimaryBackground
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("discover_spotlight_boost_button")
+                                    ) {
+                                        if (isSpotlightBusy) {
+                                            CircularProgressIndicator(
+                                                color = PrimaryBackground,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Verifying...", fontWeight = FontWeight.Bold)
+                                        } else {
+                                            Text("Boost", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
-                itemsIndexed(displayedUsers, key = { _, user -> user.userId }) { _, user ->
-                    val connected = isConnectedWith(user.userId)
-                    val sent = hasSentRequestTo(user.userId)
-                    val incoming = incomingRequestFrom(user.userId)
-
-                    DiscoverUserCard(
-                        user = user,
-                        isConnected = connected,
-                        isRequestSent = sent,
-                        hasIncomingRequest = incoming != null,
-                        onCardClick = { onOpenUserDetail(user.userId) },
-                        onPrimaryAction = {
-                            when {
-                                connected -> onOpenChat(user.userId)
-                                incoming != null -> onAcceptRequest(incoming)
-                                sent -> onCancelRequest("${currentUser.userId}_${user.userId}")
-                                else -> onSendFriendRequest(user)
-                            }
-                        },
-                        isLiked = user.userId in likedUserIds,
-                        onLikeToggle = if (!isSearchMode) {
-                            onToggleProfileLike?.let { callback ->
-                                {
-                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
-                                        onSwipeQuotaBlocked()
-                                    } else {
-                                        callback(user)
-                                    }
-                                }
-                            }
-                        } else null,
-                        onSwipeLike = if (!isSearchMode) {
-                            (onSwipeLike ?: onToggleProfileLike)?.let { callback ->
-                                {
-                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
-                                        onSwipeQuotaBlocked()
-                                    } else {
-                                        callback(user)
-                                    }
-                                }
-                            }
-                        } else null,
-                        onSuperLike = if (!isSearchMode) {
-                            onSuperLike?.let { callback ->
-                                {
-                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
-                                        onSwipeQuotaBlocked()
-                                    } else {
-                                        callback(user)
-                                    }
-                                }
-                            }
-                        } else null,
-                        onPassClick = if (!isSearchMode) {
-                            onPassUser?.let { callback ->
-                                {
-                                    if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
-                                        onSwipeQuotaBlocked()
-                                    } else {
-                                        callback(user)
-                                    }
-                                }
-                            }
-                        } else null,
-                        showConnectAction = isSearchMode,
-                        enableSwipe = !isSearchMode,
+                if (!isSearchMode && passedCount > 0 && onResetPassedProfiles != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CardBackground,
+                        border = BorderStroke(1.dp, BorderColor),
                         modifier = Modifier
+                            .fillMaxWidth()
                             .widthIn(max = 600.dp)
-                            .clip(RoundedCornerShape(26.dp))
-                    )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "$passedCount skipped profile${if (passedCount == 1) "" else "s"} hidden",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SecondaryText
+                            )
+                            TextButton(
+                                onClick = onResetPassedProfiles,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = SecondaryGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Rewind", color = SecondaryGold, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
+                if (isSearchMode) {
+                    val clampedIndex = searchResultIndex.coerceIn(0, displayedUsers.lastIndex)
+                    val activeSearchUser = displayedUsers[clampedIndex]
+                    if (displayedUsers.size > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 600.dp)
+                                .padding(bottom = 6.dp)
+                        ) {
+                            IconButton(
+                                onClick = { if (clampedIndex > 0) searchResultIndex = clampedIndex - 1 },
+                                enabled = clampedIndex > 0,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("discover_search_prev")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Previous match",
+                                    tint = if (clampedIndex > 0) SecondaryGold else SecondaryText.copy(alpha = 0.4f)
+                                )
+                            }
+                            Text(
+                                text = "${clampedIndex + 1} of ${displayedUsers.size} matches",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SoftGold,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            IconButton(
+                                onClick = { if (clampedIndex < displayedUsers.lastIndex) searchResultIndex = clampedIndex + 1 },
+                                enabled = clampedIndex < displayedUsers.lastIndex,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("discover_search_next")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Next match",
+                                    tint = if (clampedIndex < displayedUsers.lastIndex) SecondaryGold else SecondaryText.copy(alpha = 0.4f)
+                                )
+                            }
+                        }
+                    }
+
+                    BoxWithConstraints(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("discover_card_deck")
+                    ) {
+                        val cardHeight = (maxHeight - 8.dp).coerceIn(300.dp, 510.dp)
+                        key(activeSearchUser.userId) {
+                            val connected = isConnectedWith(activeSearchUser.userId)
+                            val sent = hasSentRequestTo(activeSearchUser.userId)
+                            val incoming = incomingRequestFrom(activeSearchUser.userId)
+                            DiscoverUserCard(
+                                user = activeSearchUser,
+                                isConnected = connected,
+                                isRequestSent = sent,
+                                hasIncomingRequest = incoming != null,
+                                onCardClick = { onOpenUserDetail(activeSearchUser.userId) },
+                                onPrimaryAction = {
+                                    when {
+                                        connected -> onOpenChat(activeSearchUser.userId)
+                                        incoming != null -> onAcceptRequest(incoming)
+                                        sent -> onCancelRequest("${currentUser.userId}_${activeSearchUser.userId}")
+                                        else -> onSendFriendRequest(activeSearchUser)
+                                    }
+                                },
+                                isLiked = activeSearchUser.userId in likedUserIds,
+                                showConnectAction = true,
+                                enableSwipe = false,
+                                cardHeight = cardHeight,
+                                modifier = Modifier
+                                    .widthIn(max = 600.dp)
+                                    .clip(RoundedCornerShape(26.dp))
+                            )
+                        }
+                    }
+                } else {
+                    val topUser = displayedUsers.first()
+                    val nextUser = displayedUsers.getOrNull(1)
+                    val density = LocalDensity.current
+
+                    BoxWithConstraints(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("discover_card_deck")
+                    ) {
+                        val cardHeight = (maxHeight - 14.dp).coerceIn(300.dp, 510.dp)
+                        val previewTranslationYPx = remember(density) { with(density) { 10.dp.toPx() } }
+
+                        if (nextUser != null) {
+                            key("preview_${nextUser.userId}") {
+                                DiscoverUserCard(
+                                    user = nextUser,
+                                    isConnected = isConnectedWith(nextUser.userId),
+                                    isRequestSent = hasSentRequestTo(nextUser.userId),
+                                    hasIncomingRequest = incomingRequestFrom(nextUser.userId) != null,
+                                    onCardClick = {},
+                                    onPrimaryAction = {},
+                                    isLiked = nextUser.userId in likedUserIds,
+                                    showConnectAction = false,
+                                    enableSwipe = false,
+                                    isInteractive = false,
+                                    cardHeight = cardHeight,
+                                    cardTestTag = "discover_next_preview_${nextUser.userId}",
+                                    modifier = Modifier
+                                        .widthIn(max = 600.dp)
+                                        .graphicsLayer {
+                                            scaleX = 0.95f
+                                            scaleY = 0.95f
+                                            translationY = previewTranslationYPx
+                                            alpha = 0.72f
+                                        }
+                                        .clip(RoundedCornerShape(26.dp))
+                                )
+                            }
+                        }
+
+                        key(topUser.userId) {
+                            val connected = isConnectedWith(topUser.userId)
+                            val sent = hasSentRequestTo(topUser.userId)
+                            val incoming = incomingRequestFrom(topUser.userId)
+
+                            DiscoverUserCard(
+                                user = topUser,
+                                isConnected = connected,
+                                isRequestSent = sent,
+                                hasIncomingRequest = incoming != null,
+                                onCardClick = { onOpenUserDetail(topUser.userId) },
+                                onPrimaryAction = {
+                                    when {
+                                        connected -> onOpenChat(topUser.userId)
+                                        incoming != null -> onAcceptRequest(incoming)
+                                        sent -> onCancelRequest("${currentUser.userId}_${topUser.userId}")
+                                        else -> onSendFriendRequest(topUser)
+                                    }
+                                },
+                                isLiked = topUser.userId in likedUserIds,
+                                onLikeToggle = onToggleProfileLike?.let { callback ->
+                                    {
+                                        if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                            onSwipeQuotaBlocked()
+                                        } else {
+                                            callback(topUser)
+                                        }
+                                    }
+                                },
+                                onSwipeLike = (onSwipeLike ?: onToggleProfileLike)?.let { callback ->
+                                    {
+                                        if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                            onSwipeQuotaBlocked()
+                                        } else {
+                                            callback(topUser)
+                                        }
+                                    }
+                                },
+                                onSuperLike = onSuperLike?.let { callback ->
+                                    {
+                                        if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                            onSwipeQuotaBlocked()
+                                        } else {
+                                            callback(topUser)
+                                        }
+                                    }
+                                },
+                                onPassClick = onPassUser?.let { callback ->
+                                    {
+                                        if (isSwipeExhausted && onSwipeQuotaBlocked != null) {
+                                            onSwipeQuotaBlocked()
+                                        } else {
+                                            callback(topUser)
+                                        }
+                                    }
+                                },
+                                showConnectAction = false,
+                                enableSwipe = true,
+                                cardHeight = cardHeight,
+                                isInteractive = true,
+                                isSwipeExhausted = isSwipeExhausted,
+                                onSwipeQuotaBlocked = onSwipeQuotaBlocked,
+                                onSwipeDecision = onSwipeActionResult?.let { handler ->
+                                    { action, onComplete ->
+                                        handler(topUser, action, onComplete)
+                                    }
+                                },
+                                onSwipeDecisionWithGate = onSwipeActionWithLifecycle?.let { handler ->
+                                    { action, exitGate, onComplete ->
+                                        handler(topUser, action, exitGate, onComplete)
+                                    }
+                                },
+                                onExitComplete = onSwipeExitComplete?.let { exitHandler ->
+                                    { action ->
+                                        exitHandler(topUser, action)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .widthIn(max = 600.dp)
+                                    .clip(RoundedCornerShape(26.dp))
+                            )
+                        }
+                    }
                 }
             }
         }

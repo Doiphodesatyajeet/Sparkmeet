@@ -12,6 +12,7 @@ import com.example.data.model.PremiumAvatarFrame
 import com.example.data.model.PremiumProfileDecoration
 import com.example.data.model.PremiumThemeStyle
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 enum class ThemeMode(val label: String) {
@@ -38,6 +39,9 @@ class ThemePreferenceManager(private val context: Context) {
         val PREMIUM_THEME_STYLE = stringPreferencesKey("premium_theme_style")
         val PREMIUM_AVATAR_FRAME = stringPreferencesKey("premium_avatar_frame")
         val PREMIUM_PROFILE_DECORATION = stringPreferencesKey("premium_profile_decoration")
+
+        fun scopedKey(prefix: String, uid: String): Preferences.Key<String> =
+            stringPreferencesKey("${prefix}_$uid")
     }
 
     val themeMode: Flow<ThemeMode> = context.sparkPrefsDataStore.data.map { prefs ->
@@ -72,6 +76,30 @@ class ThemePreferenceManager(private val context: Context) {
         PremiumProfileDecoration.fromString(prefs[Keys.PREMIUM_PROFILE_DECORATION])
     }
 
+    fun observePremiumThemeStyle(uid: String): Flow<PremiumThemeStyle> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return flowOf(PremiumThemeStyle.OBSIDIAN_GOLD)
+        return context.sparkPrefsDataStore.data.map { prefs ->
+            PremiumThemeStyle.fromString(prefs[Keys.scopedKey("premium_theme_style", cleanUid)])
+        }
+    }
+
+    fun observePremiumAvatarFrame(uid: String): Flow<PremiumAvatarFrame> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return flowOf(PremiumAvatarFrame.CLASSIC_GOLD)
+        return context.sparkPrefsDataStore.data.map { prefs ->
+            PremiumAvatarFrame.fromString(prefs[Keys.scopedKey("premium_avatar_frame", cleanUid)])
+        }
+    }
+
+    fun observePremiumProfileDecoration(uid: String): Flow<PremiumProfileDecoration> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return flowOf(PremiumProfileDecoration.STANDARD)
+        return context.sparkPrefsDataStore.data.map { prefs ->
+            PremiumProfileDecoration.fromString(prefs[Keys.scopedKey("premium_profile_decoration", cleanUid)])
+        }
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.sparkPrefsDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
@@ -103,21 +131,36 @@ class ThemePreferenceManager(private val context: Context) {
         }
     }
 
-    suspend fun setPremiumThemeStyle(style: PremiumThemeStyle) {
+    suspend fun setPremiumThemeStyle(style: PremiumThemeStyle, uid: String = "") {
+        val cleanUid = uid.trim()
         context.sparkPrefsDataStore.edit { prefs ->
-            prefs[Keys.PREMIUM_THEME_STYLE] = style.name
+            if (cleanUid.isBlank()) {
+                prefs[Keys.PREMIUM_THEME_STYLE] = style.name
+            } else {
+                prefs[Keys.scopedKey("premium_theme_style", cleanUid)] = style.name
+            }
         }
     }
 
-    suspend fun setPremiumAvatarFrame(frame: PremiumAvatarFrame) {
+    suspend fun setPremiumAvatarFrame(frame: PremiumAvatarFrame, uid: String = "") {
+        val cleanUid = uid.trim()
         context.sparkPrefsDataStore.edit { prefs ->
-            prefs[Keys.PREMIUM_AVATAR_FRAME] = frame.name
+            if (cleanUid.isBlank()) {
+                prefs[Keys.PREMIUM_AVATAR_FRAME] = frame.name
+            } else {
+                prefs[Keys.scopedKey("premium_avatar_frame", cleanUid)] = frame.name
+            }
         }
     }
 
-    suspend fun setPremiumProfileDecoration(decoration: PremiumProfileDecoration) {
+    suspend fun setPremiumProfileDecoration(decoration: PremiumProfileDecoration, uid: String = "") {
+        val cleanUid = uid.trim()
         context.sparkPrefsDataStore.edit { prefs ->
-            prefs[Keys.PREMIUM_PROFILE_DECORATION] = decoration.name
+            if (cleanUid.isBlank()) {
+                prefs[Keys.PREMIUM_PROFILE_DECORATION] = decoration.name
+            } else {
+                prefs[Keys.scopedKey("premium_profile_decoration", cleanUid)] = decoration.name
+            }
         }
     }
 }

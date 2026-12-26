@@ -75,15 +75,6 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         .map<Boolean, Boolean?> { it }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val premiumThemeStyle: StateFlow<PremiumThemeStyle> = preferenceManager.premiumThemeStyle
-        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumThemeStyle.OBSIDIAN_GOLD)
-
-    val premiumAvatarFrame: StateFlow<PremiumAvatarFrame> = preferenceManager.premiumAvatarFrame
-        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumAvatarFrame.CLASSIC_GOLD)
-
-    val premiumProfileDecoration: StateFlow<PremiumProfileDecoration> = preferenceManager.premiumProfileDecoration
-        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumProfileDecoration.STANDARD)
-
     private val _isAuthenticated = MutableStateFlow(authRepository.currentFirebaseUser != null)
     val isAuthenticated: StateFlow<Boolean> = _isAuthenticated.asStateFlow()
 
@@ -98,6 +89,27 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _currentUser = MutableStateFlow(UserProfile())
     val currentUser: StateFlow<UserProfile> = _currentUser.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val premiumThemeStyle: StateFlow<PremiumThemeStyle> = combine(_isAuthenticated, _currentUser) { auth, user ->
+        if (auth) user.userId.trim() else ""
+    }.distinctUntilChanged()
+        .flatMapLatest { uid -> preferenceManager.observePremiumThemeStyle(uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumThemeStyle.OBSIDIAN_GOLD)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val premiumAvatarFrame: StateFlow<PremiumAvatarFrame> = combine(_isAuthenticated, _currentUser) { auth, user ->
+        if (auth) user.userId.trim() else ""
+    }.distinctUntilChanged()
+        .flatMapLatest { uid -> preferenceManager.observePremiumAvatarFrame(uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumAvatarFrame.CLASSIC_GOLD)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val premiumProfileDecoration: StateFlow<PremiumProfileDecoration> = combine(_isAuthenticated, _currentUser) { auth, user ->
+        if (auth) user.userId.trim() else ""
+    }.distinctUntilChanged()
+        .flatMapLatest { uid -> preferenceManager.observePremiumProfileDecoration(uid) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PremiumProfileDecoration.STANDARD)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val currentUserPresence: StateFlow<UserPresence> = combine(_isAuthenticated, _currentUser) { auth, user ->
@@ -474,20 +486,26 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setPremiumThemeStyle(style: PremiumThemeStyle) {
+        val uid = (authRepository.currentUserId ?: observedUid ?: _currentUser.value.userId).trim()
+        if (uid.isBlank()) return
         viewModelScope.launch {
-            preferenceManager.setPremiumThemeStyle(style)
+            preferenceManager.setPremiumThemeStyle(style, uid)
         }
     }
 
     fun setPremiumAvatarFrame(frame: PremiumAvatarFrame) {
+        val uid = (authRepository.currentUserId ?: observedUid ?: _currentUser.value.userId).trim()
+        if (uid.isBlank()) return
         viewModelScope.launch {
-            preferenceManager.setPremiumAvatarFrame(frame)
+            preferenceManager.setPremiumAvatarFrame(frame, uid)
         }
     }
 
     fun setPremiumProfileDecoration(decoration: PremiumProfileDecoration) {
+        val uid = (authRepository.currentUserId ?: observedUid ?: _currentUser.value.userId).trim()
+        if (uid.isBlank()) return
         viewModelScope.launch {
-            preferenceManager.setPremiumProfileDecoration(decoration)
+            preferenceManager.setPremiumProfileDecoration(decoration, uid)
         }
     }
 }

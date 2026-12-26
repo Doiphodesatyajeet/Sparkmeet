@@ -52,6 +52,10 @@ import coil.compose.AsyncImage
 import com.example.data.model.PremiumAvatarFrame
 import com.example.data.model.UserProfile
 import com.example.data.model.resolveAvatarPlaceholder
+import androidx.compose.ui.draw.alpha
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -298,6 +302,12 @@ fun InterestChip(
     }
 }
 
+enum class DiscoverSwipeAction {
+    PASS,
+    LIKE,
+    SUPER_LIKE
+}
+
 @Composable
 fun DiscoverUserCard(
     user: UserProfile,
@@ -314,25 +324,59 @@ fun DiscoverUserCard(
     onSuperLike: (() -> Unit)? = null,
     onPassClick: (() -> Unit)? = null,
     showConnectAction: Boolean = false,
-    enableSwipe: Boolean = false
+    enableSwipe: Boolean = false,
+    cardHeight: Dp = 492.dp,
+    isInteractive: Boolean = true,
+    isSwipeExhausted: Boolean = false,
+    onSwipeQuotaBlocked: (() -> Unit)? = null,
+    onSwipeDecision: ((action: DiscoverSwipeAction, onComplete: (Boolean) -> Unit) -> Unit)? = null,
+    onSwipeDecisionWithGate: ((action: DiscoverSwipeAction, exitOrDisposedGate: Deferred<Unit>, onComplete: (Boolean) -> Unit) -> Unit)? = null,
+    onExitComplete: ((action: DiscoverSwipeAction) -> Unit)? = null,
+    cardTestTag: String = "discover_user_${user.userId}"
 ) {
-    val showDatingDock = !showConnectAction && (onLikeToggle != null || onSuperLike != null || onPassClick != null)
-    val cardHeight = if (showDatingDock || showConnectAction) 492.dp else 446.dp
+    val showDatingDock = !showConnectAction && (onLikeToggle != null || onSuperLike != null || onPassClick != null || onSwipeDecision != null || onSwipeDecisionWithGate != null)
+    val resolvedHeight = if (showDatingDock || showConnectAction) cardHeight else (cardHeight - 46.dp).coerceAtLeast(300.dp)
     val density = LocalDensity.current
     val swipeThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
+    val dismissDistancePx = remember(density) { with(density) { 440.dp.toPx() } }
     val offsetX = remember(user.userId) { Animatable(0f) }
+    val offsetY = remember(user.userId) { Animatable(0f) }
+    val cardAlpha = remember(user.userId) { Animatable(1f) }
     var isSwipeCommitted by remember(user.userId) { mutableStateOf(false) }
+    var activeStampAction by remember(user.userId) { mutableStateOf<DiscoverSwipeAction?>(null) }
+    var activeExitGate by remember(user.userId) { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     val coroutineScope = rememberCoroutineScope()
 
     val latestPass by rememberUpdatedState(onPassClick)
     val latestSwipeLike by rememberUpdatedState(onSwipeLike ?: onLikeToggle)
     val latestIsLiked by rememberUpdatedState(isLiked)
+    val latestIsSwipeExhausted by rememberUpdatedState(isSwipeExhausted)
+    val latestQuotaBlocked by rememberUpdatedState(onSwipeQuotaBlocked)
+    val latestSwipeDecision by rememberUpdatedState(onSwipeDecision)
+    val latestSwipeDecisionWithGate by rememberUpdatedState(onSwipeDecisionWithGate)
+    val latestExitComplete by rememberUpdatedState(onExitComplete)
+    val hasConfirmedSwipeHandler = latestSwipeDecisionWithGate != null || latestSwipeDecision != null
 
-    // If a Pass action is rejected (e.g. daily swipe quota reached) and this card remains in the list,
-    // snap it smoothly back into view so the user isn't stuck looking at a blank slot.
-    LaunchedEffect(isSwipeCommitted) {
-        if (isSwipeCommitted) {
-            delay(360)
+    DisposableEffect(user.userId) {
+        onDispose {
+            activeExitGate?.complete(Unit)
+            activeExitGate = null
+        }
+    }
+
+    suspend fun snapCardBack() {
+        activeStampAction = null
+        cardAlpha.snapTo(1f)
+        coroutineScope {
+            launch {
+                offsetY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
             offsetX.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(
@@ -340,17 +384,89 @@ fun DiscoverUserCard(
                     stiffness = Spring.StiffnessMedium
                 )
             )
-            isSwipeCommitted = false
+        }
+        isSwipeCommitted = false
+    }
+
+    fun dispatchConfirmedSwipe(action: DiscoverSwipeAction) {
+        if (!isInteractive || isSwipeCommitted) return
+        if (latestIsSwipeExhausted && latestQuotaBlocked != null) {
+            latestQuotaBlocked?.invoke()
+            coroutineScope.launch { snapCardBack() }
+            return
+        }
+        val gatedDecisionHandler = latestSwipeDecisionWithGate
+        val legacyDecisionHandler = latestSwipeDecision
+        if (gatedDecisionHandler == null && legacyDecisionHandler == null) return
+        isSwipeCommitted = true
+        activeStampAction = action
+        coroutineScope.launch {
+            val exitGate = CompletableDeferred<Unit>()
+            activeExitGate = exitGate
+            val resultDeferred = CompletableDeferred<Boolean>()
+            if (gatedDecisionHandler != null) {
+                gatedDecisionHandler.invoke(action, exitGate) { succeeded ->
+                    resultDeferred.complete(succeeded)
+                }
+            } else {
+                legacyDecisionHandler?.invoke(action) { succeeded ->
+                    resultDeferred.complete(succeeded)
+                }
+            }
+            try {
+                coroutineScope {
+                    when (action) {
+                        DiscoverSwipeAction.PASS -> {
+                            launch { cardAlpha.animateTo(0f, tween(210)) }
+                            offsetX.animateTo(-dismissDistancePx, tween(220))
+                        }
+                        DiscoverSwipeAction.LIKE -> {
+                            launch { cardAlpha.animateTo(0f, tween(210)) }
+                            offsetX.animateTo(dismissDistancePx, tween(220))
+                        }
+                        DiscoverSwipeAction.SUPER_LIKE -> {
+                            launch { offsetY.animateTo(-dismissDistancePx * 0.6f, tween(240)) }
+                            launch { cardAlpha.animateTo(0f, tween(220)) }
+                            offsetX.animateTo(dismissDistancePx * 0.45f, tween(240))
+                        }
+                    }
+                }
+            } finally {
+                exitGate.complete(Unit)
+                if (activeExitGate === exitGate) {
+                    activeExitGate = null
+                }
+            }
+            val succeeded = resultDeferred.await()
+            if (succeeded) {
+                latestExitComplete?.invoke(action)
+            } else {
+                snapCardBack()
+            }
         }
     }
 
-    val swipeModifier = if (enableSwipe && (onPassClick != null || onLikeToggle != null || onSwipeLike != null)) {
+    // Legacy safety snap-back when confirmed swipe handlers are not wired (standalone UI tests)
+    LaunchedEffect(isSwipeCommitted, hasConfirmedSwipeHandler) {
+        if (isSwipeCommitted && !hasConfirmedSwipeHandler) {
+            delay(360)
+            snapCardBack()
+        }
+    }
+
+    val swipeModifier = if (
+        isInteractive &&
+        enableSwipe &&
+        (onPassClick != null || onLikeToggle != null || onSwipeLike != null || hasConfirmedSwipeHandler)
+    ) {
         Modifier
-            .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+            .offset { IntOffset(offsetX.value.roundToInt(), offsetY.value.roundToInt()) }
             .graphicsLayer {
-                rotationZ = (offsetX.value / 34f).coerceIn(-10f, 10f)
+                rotationZ = (offsetX.value / 32f).coerceIn(-12f, 12f)
+                val dragFade = 1f - ((abs(offsetX.value) - swipeThresholdPx * 1.4f).coerceAtLeast(0f) / 700f).coerceIn(0f, 0.45f)
+                alpha = (cardAlpha.value * dragFade).coerceIn(0f, 1f)
             }
-            .pointerInput(user.userId, enableSwipe) {
+            .pointerInput(user.userId, enableSwipe, isInteractive) {
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { change, dragAmount ->
                         if (!isSwipeCommitted) {
@@ -362,48 +478,41 @@ fun DiscoverUserCard(
                     },
                     onDragCancel = {
                         if (!isSwipeCommitted) {
-                            coroutineScope.launch {
-                                offsetX.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    )
-                                )
-                            }
+                            coroutineScope.launch { snapCardBack() }
                         }
                     },
                     onDragEnd = {
-                        coroutineScope.launch {
-                            val currentOffset = offsetX.value
+                        val currentOffset = offsetX.value
+                        if (hasConfirmedSwipeHandler) {
                             when {
-                                !isSwipeCommitted && currentOffset <= -swipeThresholdPx && latestPass != null -> {
-                                    isSwipeCommitted = true
-                                    offsetX.animateTo(-1100f, animationSpec = tween(170))
-                                    latestPass?.invoke()
+                                !isSwipeCommitted && currentOffset <= -swipeThresholdPx -> {
+                                    dispatchConfirmedSwipe(DiscoverSwipeAction.PASS)
                                 }
-                                !isSwipeCommitted && currentOffset >= swipeThresholdPx && latestSwipeLike != null -> {
-                                    isSwipeCommitted = true
-                                    if (!latestIsLiked) {
-                                        latestSwipeLike?.invoke()
+                                !isSwipeCommitted && currentOffset >= swipeThresholdPx -> {
+                                    dispatchConfirmedSwipe(DiscoverSwipeAction.LIKE)
+                                }
+                                !isSwipeCommitted -> {
+                                    coroutineScope.launch { snapCardBack() }
+                                }
+                            }
+                        } else {
+                            coroutineScope.launch {
+                                when {
+                                    !isSwipeCommitted && currentOffset <= -swipeThresholdPx && latestPass != null -> {
+                                        isSwipeCommitted = true
+                                        offsetX.animateTo(-dismissDistancePx, animationSpec = tween(170))
+                                        latestPass?.invoke()
                                     }
-                                    offsetX.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
-                                    isSwipeCommitted = false
-                                }
-                                else -> {
-                                    offsetX.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
+                                    !isSwipeCommitted && currentOffset >= swipeThresholdPx && latestSwipeLike != null -> {
+                                        isSwipeCommitted = true
+                                        if (!latestIsLiked) {
+                                            latestSwipeLike?.invoke()
+                                        }
+                                        snapCardBack()
+                                    }
+                                    else -> {
+                                        snapCardBack()
+                                    }
                                 }
                             }
                         }
@@ -423,10 +532,12 @@ fun DiscoverUserCard(
         modifier = modifier
             .then(swipeModifier)
             .fillMaxWidth()
-            .height(cardHeight)
+            .height(resolvedHeight)
             .clip(RoundedCornerShape(26.dp))
-            .clickable(onClick = onCardClick)
-            .testTag("discover_user_${user.userId}")
+            .let { base ->
+                if (isInteractive) base.clickable(enabled = !isSwipeCommitted, onClick = onCardClick) else base
+            }
+            .testTag(cardTestTag)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             val photoModel: Any? = overridePhotoUri ?: user.primaryPhotoUrl.takeIf { it.isNotBlank() }
@@ -463,19 +574,37 @@ fun DiscoverUserCard(
                     )
             )
 
-            // Swipe feedback stamp (LIKE right / PASS left)
-            if (enableSwipe && abs(offsetX.value) > 24f) {
-                val isSwipingRight = offsetX.value > 0f
-                val badgeAlpha = (abs(offsetX.value) / swipeThresholdPx).coerceIn(0.25f, 1f)
+            // Swipe feedback stamp (LIKE right / PASS left / SUPER LIKE up-right)
+            val showSuperStamp = activeStampAction == DiscoverSwipeAction.SUPER_LIKE
+            val showDragOrExitStamp = enableSwipe && (abs(offsetX.value) > 24f || activeStampAction != null)
+            if (showDragOrExitStamp) {
+                val isSuper = showSuperStamp
+                val isSwipingRight = activeStampAction == DiscoverSwipeAction.LIKE ||
+                    (activeStampAction == null && offsetX.value > 0f)
+                val badgeAlpha = if (activeStampAction != null) {
+                    1f
+                } else {
+                    (abs(offsetX.value) / swipeThresholdPx).coerceIn(0.25f, 1f)
+                }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = PrimaryBackground.copy(alpha = 0.85f * badgeAlpha),
+                    color = PrimaryBackground.copy(alpha = 0.88f * badgeAlpha),
                     border = BorderStroke(
                         2.dp,
-                        if (isSwipingRight) SecondaryGold.copy(alpha = badgeAlpha) else BorderColor.copy(alpha = badgeAlpha)
+                        when {
+                            isSuper -> PrimaryGold.copy(alpha = badgeAlpha)
+                            isSwipingRight -> SecondaryGold.copy(alpha = badgeAlpha)
+                            else -> BorderColor.copy(alpha = badgeAlpha)
+                        }
                     ),
                     modifier = Modifier
-                        .align(if (isSwipingRight) Alignment.TopStart else Alignment.TopEnd)
+                        .align(
+                            when {
+                                isSuper -> Alignment.TopCenter
+                                isSwipingRight -> Alignment.TopStart
+                                else -> Alignment.TopEnd
+                            }
+                        )
                         .padding(top = 64.dp, start = 20.dp, end = 20.dp)
                 ) {
                     Row(
@@ -483,17 +612,29 @@ fun DiscoverUserCard(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Icon(
-                            imageVector = if (isSwipingRight) Icons.Filled.Favorite else Icons.Default.Close,
+                            imageVector = when {
+                                isSuper -> Icons.Filled.AutoAwesome
+                                isSwipingRight -> Icons.Filled.Favorite
+                                else -> Icons.Default.Close
+                            },
                             contentDescription = null,
-                            tint = if (isSwipingRight) Color(0xFFFF6B8B) else SecondaryText,
+                            tint = when {
+                                isSuper -> SoftGold
+                                isSwipingRight -> Color(0xFFFF6B8B)
+                                else -> SecondaryText
+                            },
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isSwipingRight) "LIKE" else "PASS",
+                            text = when {
+                                isSuper -> "SUPER LIKE"
+                                isSwipingRight -> "LIKE"
+                                else -> "PASS"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (isSwipingRight) SecondaryGold else PrimaryText
+                            color = if (isSuper || isSwipingRight) SecondaryGold else PrimaryText
                         )
                     }
                 }
@@ -574,10 +715,11 @@ fun DiscoverUserCard(
                 }
             }
 
+            val contentPadding = if (cardHeight < 430.dp) 16.dp else 20.dp
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(20.dp)
+                    .padding(contentPadding)
                     .fillMaxWidth()
             ) {
                 val cardHeadline = user.effectiveAge?.let { age ->
@@ -621,18 +763,18 @@ fun DiscoverUserCard(
                 }
 
                 if (user.effectiveBio.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(if (cardHeight < 430.dp) 4.dp else 6.dp))
                     Text(
                         text = user.effectiveBio,
                         style = MaterialTheme.typography.bodyMedium,
                         color = SecondaryText,
-                        maxLines = 2,
+                        maxLines = if (cardHeight < 410.dp) 1 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 if (user.allInterests.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(if (cardHeight < 430.dp) 8.dp else 10.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -657,20 +799,28 @@ fun DiscoverUserCard(
                 }
 
                 if (showDatingDock) {
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(if (cardHeight < 430.dp) 12.dp else 16.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (onPassClick != null) {
+                        if (onPassClick != null || hasConfirmedSwipeHandler) {
                             OutlinedIconButton(
                                 onClick = {
-                                    if (!isSwipeCommitted) {
-                                        isSwipeCommitted = true
-                                        onPassClick()
+                                    if (!isInteractive || isSwipeCommitted) return@OutlinedIconButton
+                                    if (hasConfirmedSwipeHandler) {
+                                        dispatchConfirmedSwipe(DiscoverSwipeAction.PASS)
+                                    } else if (onPassClick != null) {
+                                        if (latestIsSwipeExhausted && latestQuotaBlocked != null) {
+                                            latestQuotaBlocked?.invoke()
+                                        } else {
+                                            isSwipeCommitted = true
+                                            onPassClick()
+                                        }
                                     }
                                 },
+                                enabled = isInteractive && !isSwipeCommitted,
                                 border = BorderStroke(1.dp, BorderColor),
                                 colors = IconButtonDefaults.outlinedIconButtonColors(
                                     containerColor = CardBackground.copy(alpha = 0.92f),
@@ -688,9 +838,17 @@ fun DiscoverUserCard(
                             }
                         }
 
-                        if (onLikeToggle != null) {
+                        if (onLikeToggle != null || hasConfirmedSwipeHandler) {
                             OutlinedIconButton(
-                                onClick = onLikeToggle,
+                                onClick = {
+                                    if (!isInteractive || isSwipeCommitted) return@OutlinedIconButton
+                                    if (hasConfirmedSwipeHandler) {
+                                        dispatchConfirmedSwipe(DiscoverSwipeAction.LIKE)
+                                    } else if (onLikeToggle != null) {
+                                        onLikeToggle()
+                                    }
+                                },
+                                enabled = isInteractive && !isSwipeCommitted,
                                 border = BorderStroke(1.5.dp, if (isLiked) RomanticAccent else PrimaryGold.copy(alpha = 0.7f)),
                                 colors = IconButtonDefaults.outlinedIconButtonColors(
                                     containerColor = if (isLiked) RomanticAccent.copy(alpha = 0.25f) else CardBackground.copy(alpha = 0.92f),
@@ -708,9 +866,17 @@ fun DiscoverUserCard(
                             }
                         }
 
-                        if (onSuperLike != null) {
+                        if (onSuperLike != null || hasConfirmedSwipeHandler) {
                             OutlinedIconButton(
-                                onClick = onSuperLike,
+                                onClick = {
+                                    if (!isInteractive || isSwipeCommitted) return@OutlinedIconButton
+                                    if (hasConfirmedSwipeHandler) {
+                                        dispatchConfirmedSwipe(DiscoverSwipeAction.SUPER_LIKE)
+                                    } else if (onSuperLike != null) {
+                                        onSuperLike()
+                                    }
+                                },
+                                enabled = isInteractive && !isSwipeCommitted,
                                 border = BorderStroke(1.5.dp, SecondaryGold),
                                 colors = IconButtonDefaults.outlinedIconButtonColors(
                                     containerColor = PrimaryGold.copy(alpha = 0.22f),

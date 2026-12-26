@@ -265,7 +265,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
                 val activeNow = state.isActive
                 val now = System.currentTimeMillis()
                 val protectedByVerifiedActivation =
-                    !activeNow && !previousActive && verifiedActivationFloorMs > now
+                    !activeNow && state.isFromCache && verifiedActivationFloorMs > now
                 if (protectedByVerifiedActivation) {
                     syncAdEntitlementState()
                     return@collect
@@ -278,10 +278,11 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
                     if (!state.isFromCache && !state.verificationError && state.isLoaded) {
                         verifiedActivationFloorMs = 0L
                     }
+                    val wasActive = previousActive || _isPremiumActiveFlow.value
                     _isPremiumActiveFlow.value = false
                     expiryWatcherJob?.cancel()
                     expiryWatcherJob = null
-                    if (previousActive) {
+                    if (wasActive) {
                         isEntitlementRefreshInFlight = true
                         _quotaStatus.value = _quotaStatus.value.copy(
                             isPremium = false,
@@ -372,7 +373,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
                 verifiedActivationFloorMs = maxOf(verifiedActivationFloorMs, refreshed.premiumExpiryDateMs)
                 _entitlementState.value = refreshed
                 onActivePremiumApplied(refreshed.premiumExpiryDateMs)
-            } else if (!refreshed.isFromCache && verifiedActivationFloorMs <= now) {
+            } else if (!refreshed.isFromCache) {
                 isEntitlementRefreshInFlight = false
                 verifiedActivationFloorMs = 0L
                 _entitlementState.value = refreshed
@@ -674,13 +675,19 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
         action: String,
         onSuccess: (SwipeActionResult) -> Unit,
         onQuotaBlocked: (QuotaExhaustedException) -> Unit = {},
-        onError: (String) -> Unit = {}
+        onError: (String) -> Unit = {},
+        onDuplicate: () -> Unit = {}
     ) {
         val targetUid = target.userId.trim()
-        if (targetUid.isBlank() || targetUid == boundUid) return
+        if (targetUid.isBlank() || targetUid == boundUid) {
+            onError("Invalid member.")
+            return
+        }
         val normalizedAction = action.trim().uppercase()
-        val key = "${targetUid}_$normalizedAction"
-        if (key in inFlightSwipes) return
+        if (targetUid in inFlightSwipes) {
+            onDuplicate()
+            return
+        }
 
         val currentQuota = _quotaStatus.value
         if (!_entitlementState.value.isActive && currentQuota.isLoaded && currentQuota.isSwipeExhausted) {
@@ -694,7 +701,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        inFlightSwipes.add(key)
+        inFlightSwipes.add(targetUid)
         viewModelScope.launch {
             try {
                 val res = monetizationRepository.performSwipeAction(
@@ -802,7 +809,7 @@ class PremiumViewModel(application: Application) : AndroidViewModel(application)
                     }
                 )
             } finally {
-                inFlightSwipes.remove(key)
+                inFlightSwipes.remove(targetUid)
             }
         }
     }

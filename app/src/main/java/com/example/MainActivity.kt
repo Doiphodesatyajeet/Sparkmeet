@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.model.UserProfile
+import com.example.ui.components.DiscoverSwipeAction
 import com.example.ui.components.SparkMeetDialogTitle
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -146,6 +147,9 @@ class MainActivity : ComponentActivity() {
             val selectedAvatarFrame by sessionViewModel.premiumAvatarFrame.collectAsStateWithLifecycle()
             val selectedProfileDecoration by sessionViewModel.premiumProfileDecoration.collectAsStateWithLifecycle()
             val isEffectivePremium by premiumViewModel.isPremiumActiveFlow.collectAsStateWithLifecycle()
+            val isEntitlementLoading =
+                entitlementResolutionState == com.example.data.model.EntitlementResolutionState.UNKNOWN ||
+                    entitlementResolutionState == com.example.data.model.EntitlementResolutionState.LOADING
             val canShowAds = isAuthenticated &&
                 entitlementResolutionState == com.example.data.model.EntitlementResolutionState.RESOLVED_FREE &&
                 adEntitlementState == AdEntitlementState.FREE
@@ -297,14 +301,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun handleSuperLike(target: UserProfile) {
-                if (target.userId.isBlank() || target.userId == currentUser.userId) return
+            fun handleSuperLike(
+                target: UserProfile,
+                commitGate: kotlinx.coroutines.Deferred<Unit>? = null,
+                recordOutcomeOnSuccess: Boolean = false,
+                onResult: (Boolean) -> Unit = {}
+            ) {
+                if (target.userId.isBlank() || target.userId == currentUser.userId) {
+                    onResult(false)
+                    return
+                }
                 if (socialViewModel.isConnectedWith(target.userId)) {
                     openChatSafely(target.userId)
+                    onResult(false)
                     return
                 }
                 if (socialViewModel.hasSentRequestTo(target.userId)) {
                     sessionViewModel.showMessage("Match request already pending for ${target.displayName}.")
+                    onResult(false)
                     return
                 }
                 premiumViewModel.performDiscoverSwipe(
@@ -312,19 +326,39 @@ class MainActivity : ComponentActivity() {
                     action = "SUPER_LIKE",
                     onSuccess = { res ->
                         when {
-                            res.alreadyConnected -> openChatSafely(target.userId)
+                            res.alreadyConnected -> {
+                                openChatSafely(target.userId)
+                                onResult(false)
+                            }
                             res.alreadyPending -> {
                                 sessionViewModel.showMessage("Match request already pending for ${target.displayName}.")
+                                if (recordOutcomeOnSuccess) {
+                                    socialViewModel.recordSwipeOutcome(target.userId, isPass = false, commitGate = commitGate)
+                                }
+                                onResult(true)
                             }
                             res.isMutual -> {
                                 sessionViewModel.showMessage("It's a Match with ${target.displayName}!")
+                                if (recordOutcomeOnSuccess) {
+                                    socialViewModel.recordSwipeOutcome(target.userId, isPass = false, commitGate = commitGate)
+                                }
+                                onResult(true)
                             }
                             else -> {
                                 sessionViewModel.showMessage("Super Like sent to ${target.displayName}!")
+                                if (recordOutcomeOnSuccess) {
+                                    socialViewModel.recordSwipeOutcome(target.userId, isPass = false, commitGate = commitGate)
+                                }
+                                onResult(true)
                             }
                         }
                     },
-                    onError = { err -> sessionViewModel.showMessage(err) }
+                    onQuotaBlocked = { onResult(false) },
+                    onError = { err ->
+                        sessionViewModel.showMessage(err)
+                        onResult(false)
+                    },
+                    onDuplicate = { onResult(false) }
                 )
             }
 
@@ -604,6 +638,62 @@ class MainActivity : ComponentActivity() {
                                         ) { feedback ->
                                             sessionViewModel.showMessage(feedback)
                                         }
+                                    },
+                                    onSwipeActionWithLifecycle = { target, action, exitOrDisposedGate, onComplete ->
+                                        when (action) {
+                                            DiscoverSwipeAction.PASS -> {
+                                                premiumViewModel.performDiscoverSwipe(
+                                                    target = target,
+                                                    action = "PASS",
+                                                    onSuccess = {
+                                                        socialViewModel.recordSwipeOutcome(
+                                                            targetUid = target.userId,
+                                                            isPass = true,
+                                                            commitGate = exitOrDisposedGate
+                                                        )
+                                                        onComplete(true)
+                                                    },
+                                                    onQuotaBlocked = { onComplete(false) },
+                                                    onError = { err ->
+                                                        sessionViewModel.showMessage(err)
+                                                        onComplete(false)
+                                                    },
+                                                    onDuplicate = { onComplete(false) }
+                                                )
+                                            }
+                                            DiscoverSwipeAction.LIKE -> {
+                                                premiumViewModel.performDiscoverSwipe(
+                                                    target = target,
+                                                    action = "LIKE",
+                                                    onSuccess = { res ->
+                                                        sessionViewModel.showMessage(
+                                                            if (res.isMutual) "It's a Match with ${target.displayName}!"
+                                                            else "Liked ${target.displayName}"
+                                                        )
+                                                        socialViewModel.recordSwipeOutcome(
+                                                            targetUid = target.userId,
+                                                            isPass = false,
+                                                            commitGate = exitOrDisposedGate
+                                                        )
+                                                        onComplete(true)
+                                                    },
+                                                    onQuotaBlocked = { onComplete(false) },
+                                                    onError = { err ->
+                                                        sessionViewModel.showMessage(err)
+                                                        onComplete(false)
+                                                    },
+                                                    onDuplicate = { onComplete(false) }
+                                                )
+                                            }
+                                            DiscoverSwipeAction.SUPER_LIKE -> {
+                                                handleSuperLike(
+                                                    target = target,
+                                                    commitGate = exitOrDisposedGate,
+                                                    recordOutcomeOnSuccess = true,
+                                                    onResult = onComplete
+                                                )
+                                            }
+                                        }
                                     }
                                 )
                             }
@@ -804,7 +894,8 @@ class MainActivity : ComponentActivity() {
                                     isSwipeExhausted = !isEffectivePremium && quotaStatus.isLoaded && quotaStatus.isSwipeExhausted,
                                     onSwipeQuotaBlocked = {
                                         premiumViewModel.showLimitPopup(LimitPopupTrigger.SWIPE)
-                                    }
+                                    },
+                                    isCurrentUserPremium = isEffectivePremium
                                 )
                             }
 
@@ -988,7 +1079,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onRestoreClick = {
                                         premiumViewModel.restorePurchases()
-                                    }
+                                    },
+                                    isEntitlementLoading = isEntitlementLoading
                                 )
                             }
 
@@ -1006,7 +1098,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onRestoreClick = {
                                         premiumViewModel.restorePurchases()
-                                    }
+                                    },
+                                    isEntitlementLoading = isEntitlementLoading
                                 )
                             }
                         }

@@ -66,7 +66,8 @@ fun UserProfileDetailScreen(
     onSuperLike: ((UserProfile) -> Unit)? = null,
     onRecordProfileVisit: ((UserProfile) -> Unit)? = null,
     isSwipeExhausted: Boolean = false,
-    onSwipeQuotaBlocked: (() -> Unit)? = null
+    onSwipeQuotaBlocked: (() -> Unit)? = null,
+    isCurrentUserPremium: Boolean? = null
 ) {
     var profile by remember(userId) { mutableStateOf<UserProfile?>(null) }
     var isLoading by remember(userId) { mutableStateOf(true) }
@@ -170,7 +171,11 @@ fun UserProfileDetailScreen(
             val showPresence = isConnected || userId == currentUser.userId
             val isMemberOnline = showPresence && (partnerPresence?.isOnline == true)
 
-            val isMemberPremium = member.isPremium || member.premiumStatus
+            val isMemberPremium = if (userId == currentUser.userId && isCurrentUserPremium != null) {
+                isCurrentUserPremium
+            } else {
+                member.isPremium || member.premiumStatus
+            }
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

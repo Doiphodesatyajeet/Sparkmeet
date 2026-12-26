@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ProfileLike
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ProfileAvatar
+import com.example.ui.components.SparkMeetBrandedLoadingView
 import com.example.ui.theme.BorderColor
 import com.example.ui.theme.CardBackground
 import com.example.ui.theme.PrimaryBackground
@@ -45,7 +46,8 @@ fun WhoLikedMeScreen(
     onBack: () -> Unit,
     onOpenUserDetail: (String) -> Unit,
     onUpgradeClick: () -> Unit,
-    onRestoreClick: () -> Unit
+    onRestoreClick: () -> Unit,
+    isEntitlementLoading: Boolean = false
 ) {
     Scaffold(
         containerColor = PrimaryBackground,
@@ -74,7 +76,18 @@ fun WhoLikedMeScreen(
         },
         modifier = Modifier.testTag("who_liked_me_screen")
     ) { innerPadding ->
-        if (!isPremiumActive) {
+        if (!isPremiumActive && isEntitlementLoading) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(PrimaryBackground)
+                    .padding(innerPadding)
+                    .testTag("who_liked_me_entitlement_loading")
+            ) {
+                SparkMeetBrandedLoadingView(message = "Checking SparkMeet VIP status...")
+            }
+        } else if (!isPremiumActive) {
             PremiumFeatureGateCard(
                 title = "Who Liked Me",
                 description = "See everyone on SparkMeet who liked your profile with VIP membership.",

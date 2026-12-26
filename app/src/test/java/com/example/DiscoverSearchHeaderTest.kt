@@ -143,7 +143,8 @@ class DiscoverSearchHeaderTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("discover_user_u1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("discover_user_u2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("discover_user_u2").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("discover_next_preview_u2").assertExists()
 
         // Tap Search icon to open existing search bar
         composeTestRule.onNodeWithTag("discover_search_button").performClick()
@@ -151,17 +152,17 @@ class DiscoverSearchHeaderTest {
         composeTestRule.onNodeWithTag("discover_search_input").assertIsDisplayed()
 
         // Type query and confirm existing SocialHubViewModel filter works
-        composeTestRule.onNodeWithTag("discover_search_input").performTextInput("Pune")
+        composeTestRule.onNodeWithTag("discover_search_input").performTextInput("Delhi")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("discover_user_u1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("discover_user_u2").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("discover_user_u2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("discover_user_u1").assertDoesNotExist()
 
         // Tap header close/search button to collapse and reset query
         composeTestRule.onNodeWithTag("discover_search_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("discover_search_input").assertDoesNotExist()
         composeTestRule.onNodeWithTag("discover_user_u1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("discover_user_u2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("discover_user_u2").assertDoesNotExist()
         assertEquals(2, pool.size)
     }
 }

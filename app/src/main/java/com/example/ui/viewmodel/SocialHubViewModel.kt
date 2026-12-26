@@ -155,10 +155,16 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
     private val _dismissedDiscoverIds = MutableStateFlow<Set<String>>(emptySet())
     val dismissedDiscoverIds: StateFlow<Set<String>> = _dismissedDiscoverIds.asStateFlow()
 
+    private val _actedDiscoverIds = MutableStateFlow<Set<String>>(emptySet())
+    @androidx.annotation.VisibleForTesting
+    internal val actedDiscoverIds: StateFlow<Set<String>> = _actedDiscoverIds.asStateFlow()
+    private var discoverSessionGeneration: Long = 0L
+
     private val filteredDiscoverUsers: Flow<List<UserProfile>> = combine(
         _rawDiscoverUsers,
         _blockedIds,
         _dismissedDiscoverIds,
+        _actedDiscoverIds,
         _searchQuery,
         _selectedInterestFilter,
         _viewerPreference
@@ -169,12 +175,14 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
         val blocked = args[1] as Set<String>
         @Suppress("UNCHECKED_CAST")
         val dismissed = args[2] as Set<String>
-        val query = args[3] as String
-        val interest = args[4] as String?
-        val preference = args[5] as String
+        @Suppress("UNCHECKED_CAST")
+        val acted = args[3] as Set<String>
+        val query = args[4] as String
+        val interest = args[5] as String?
+        val preference = args[6] as String
         filterDiscoverProfiles(
             users = users,
-            blockedIds = blocked + dismissed,
+            blockedIds = blocked + dismissed + acted,
             searchQuery = query,
             selectedInterest = interest,
             viewerPreference = preference
@@ -440,6 +448,8 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
         _blockedProfiles.value = emptyList()
         _viewerPreference.value = ""
         _dismissedDiscoverIds.value = emptySet()
+        _actedDiscoverIds.value = emptySet()
+        discoverSessionGeneration += 1L
     }
 
     fun updateViewerPreference(interestedIn: String) {
@@ -460,8 +470,40 @@ class SocialHubViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun markDiscoverProfileActed(targetUid: String) {
+        if (targetUid.isNotBlank()) {
+            _actedDiscoverIds.value = _actedDiscoverIds.value + targetUid
+        }
+    }
+
+    fun recordSwipeOutcome(
+        targetUid: String,
+        isPass: Boolean,
+        commitGate: kotlinx.coroutines.Deferred<Unit>? = null
+    ) {
+        if (targetUid.isBlank()) return
+        val expectedGeneration = discoverSessionGeneration
+        viewModelScope.launch {
+            commitGate?.await()
+            if (discoverSessionGeneration != expectedGeneration) return@launch
+            if (isPass) {
+                passUser(targetUid)
+            } else {
+                markDiscoverProfileActed(targetUid)
+            }
+        }
+    }
+
     fun resetPassedProfiles() {
         _dismissedDiscoverIds.value = emptySet()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun seedDiscoverUsersForTesting(users: List<UserProfile>, viewerPreference: String = "Everyone") {
+        _rawDiscoverUsers.value = users
+        _viewerPreference.value = viewerPreference
+        _dismissedDiscoverIds.value = emptySet()
+        _actedDiscoverIds.value = emptySet()
     }
 
     fun createPost(
