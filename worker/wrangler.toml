@@ -23,3 +23,6 @@ new_classes = ["RateLimiterDO"]
 # - GCP_PRIVATE_KEY
 # - PUBSUB_AUDIENCE (e.g. "https://sparkmeet.doiphodesatyajeet1.workers.dev/api/v1/googlePlayRtdnWebhook")
 # - PUBSUB_PUSH_SERVICE_ACCOUNT_EMAIL (Google Cloud Pub/Sub OIDC push service account email)
+# - CLOUDINARY_API_SECRET (Required secret via `wrangler secret put CLOUDINARY_API_SECRET`)
+# - CLOUDINARY_API_KEY (Required Cloudinary API key via Worker vars/secrets or Dashboard)
+# - CLOUDINARY_CLOUD_NAME (Required Cloudinary cloud name via Worker vars/secrets or Dashboard)

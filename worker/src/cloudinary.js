@@ -150,14 +150,27 @@ export async function handleGenerateCloudinarySignature(env, request, authUser, 
   // folder, overwrite, public_id, timestamp
   const paramsToSign = `folder=${folder}&overwrite=${overwrite}&public_id=${publicId}&timestamp=${timestamp}`;
 
-  const apiSecret = env.CLOUDINARY_API_SECRET;
-  if (!apiSecret || typeof apiSecret !== "string" || !apiSecret.trim()) {
-    throw new Error("Server configuration error: Cloudinary API secret is not configured.");
+  const apiSecret =
+    typeof env?.CLOUDINARY_API_SECRET === "string" ? env.CLOUDINARY_API_SECRET.trim() : "";
+  const apiKey =
+    typeof env?.CLOUDINARY_API_KEY === "string" ? env.CLOUDINARY_API_KEY.trim() : "";
+  const cloudName =
+    typeof env?.CLOUDINARY_CLOUD_NAME === "string" ? env.CLOUDINARY_CLOUD_NAME.trim() : "";
+
+  const missingConfig = [];
+  if (!apiSecret) missingConfig.push("CLOUDINARY_API_SECRET");
+  if (!apiKey) missingConfig.push("CLOUDINARY_API_KEY");
+  if (!cloudName) missingConfig.push("CLOUDINARY_CLOUD_NAME");
+
+  if (missingConfig.length > 0) {
+    const configErr = new Error(
+      `Server configuration error: Missing required Cloudinary configuration (${missingConfig.join(", ")}).`
+    );
+    configErr.statusCode = 500;
+    throw configErr;
   }
 
   const signature = await computeHmacSha1(apiSecret, paramsToSign);
-  const apiKey = env.CLOUDINARY_API_KEY || "837492817465912"; // Fallback public mock key if needed
-  const cloudName = env.CLOUDINARY_CLOUD_NAME || "onhc4lut";
 
   return {
     success: true,

@@ -2205,7 +2205,12 @@ describe("Cloudflare Worker Backend Tests", () => {
       status: "ACTIVE",
     });
 
-    const envWithSecret = { ...mockEnv, CLOUDINARY_API_SECRET: "test_cloudinary_secret_12345" };
+    const envWithSecret = {
+      ...mockEnv,
+      CLOUDINARY_API_SECRET: "test_cloudinary_secret_12345",
+      CLOUDINARY_API_KEY: "test_cloudinary_api_key_12345",
+      CLOUDINARY_CLOUD_NAME: "test_cloudinary_cloud",
+    };
 
     // 1. Missing or invalid uploadType -> 400
     const badTypeReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
@@ -2254,6 +2259,8 @@ describe("Cloudflare Worker Backend Tests", () => {
     assert.ok(profileData.signature);
     assert.ok(profileData.timestamp);
     assert.ok(profileData.publicId);
+    assert.equal(profileData.apiKey, "test_cloudinary_api_key_12345");
+    assert.equal(profileData.cloudName, "test_cloudinary_cloud");
 
     // 6. Valid chat upload signature (participant in alice_bob) -> 200
     const validChatReq = new Request("http://localhost/api/v1/generateCloudinarySignature", {
@@ -5721,7 +5728,12 @@ describe("Cloudflare Worker Backend Tests", () => {
 
   test("34. Cloudinary Conversation Authorization Hardening — Rejects UID-Substring Bypass, Missing Profile, Inactive Match & Malformed IDs", async () => {
     const nowSec = Math.floor(Date.now() / 1000);
-    const envWithSecret = { ...mockEnv, CLOUDINARY_API_SECRET: "test_cloudinary_secret_hardening" };
+    const envWithSecret = {
+      ...mockEnv,
+      CLOUDINARY_API_SECRET: "test_cloudinary_secret_hardening",
+      CLOUDINARY_API_KEY: "test_cloudinary_api_key_hardening",
+      CLOUDINARY_CLOUD_NAME: "test_cloudinary_cloud_hardening",
+    };
 
     const attackerUid = "attacker_cl_u1";
     const aliceUid = "alice_cl_u2";
@@ -6082,6 +6094,86 @@ describe("Cloudflare Worker Backend Tests", () => {
     } finally {
       _setCustomAdmobKeyFetcherForTesting(null);
     }
+  });
+
+  test("36. Cloudinary Configuration Hardening — Missing/Blank Secret, API Key, or Cloud Name Fails Closed Without Hardcoded Fallbacks", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const uid = "cloudinary_cfg_u1";
+    const partnerUid = "cloudinary_cfg_u2";
+    const convId = `${uid}_${partnerUid}`;
+
+    const token = await createSignedMockJwt({
+      iss: "https://securetoken.google.com/zivox-430e7",
+      aud: "zivox-430e7",
+      sub: uid,
+      exp: nowSec + 3600,
+    });
+
+    mockDb.set(`users/${uid}`, { userId: uid, name: "Config User", isBanned: false, isSuspended: false });
+    mockDb.set(`conversations/${convId}`, {
+      conversationId: convId,
+      participantIds: [uid, partnerUid],
+    });
+
+    const baseValidEnv = {
+      ...mockEnv,
+      CLOUDINARY_API_SECRET: "test_cloudinary_cfg_secret",
+      CLOUDINARY_API_KEY: "test_cloudinary_cfg_key",
+      CLOUDINARY_CLOUD_NAME: "test_cloudinary_cfg_cloud",
+    };
+
+    const invalidEnvCases = [
+      { label: "missing secret", env: { ...mockEnv, CLOUDINARY_API_KEY: "test_key", CLOUDINARY_CLOUD_NAME: "test_cloud" }, expectedMissing: "CLOUDINARY_API_SECRET" },
+      { label: "blank secret", env: { ...baseValidEnv, CLOUDINARY_API_SECRET: "   " }, expectedMissing: "CLOUDINARY_API_SECRET" },
+      { label: "missing apiKey", env: { ...mockEnv, CLOUDINARY_API_SECRET: "test_secret", CLOUDINARY_CLOUD_NAME: "test_cloud" }, expectedMissing: "CLOUDINARY_API_KEY" },
+      { label: "empty apiKey", env: { ...baseValidEnv, CLOUDINARY_API_KEY: "" }, expectedMissing: "CLOUDINARY_API_KEY" },
+      { label: "whitespace apiKey", env: { ...baseValidEnv, CLOUDINARY_API_KEY: "   " }, expectedMissing: "CLOUDINARY_API_KEY" },
+      { label: "missing cloudName", env: { ...mockEnv, CLOUDINARY_API_SECRET: "test_secret", CLOUDINARY_API_KEY: "test_key" }, expectedMissing: "CLOUDINARY_CLOUD_NAME" },
+      { label: "empty cloudName", env: { ...baseValidEnv, CLOUDINARY_CLOUD_NAME: "" }, expectedMissing: "CLOUDINARY_CLOUD_NAME" },
+      { label: "whitespace cloudName", env: { ...baseValidEnv, CLOUDINARY_CLOUD_NAME: " \t " }, expectedMissing: "CLOUDINARY_CLOUD_NAME" },
+    ];
+
+    for (const tc of invalidEnvCases) {
+      for (const uploadBody of [
+        { uploadType: "profile" },
+        { uploadType: "chat", conversationId: convId },
+      ]) {
+        const res = await worker.fetch(
+          new Request("http://localhost/api/v1/generateCloudinarySignature", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify(uploadBody),
+          }),
+          tc.env
+        );
+        assert.equal(res.status, 500, `Expected 500 for ${tc.label} (${uploadBody.uploadType})`);
+        const body = await res.json();
+        assert.equal(body.success, false);
+        assert.match(body.error, /Server configuration error/i);
+        assert.ok(body.error.includes(tc.expectedMissing), `Expected ${tc.expectedMissing} in error for ${tc.label}`);
+        assert.equal(body.signature, undefined);
+        assert.equal(body.apiKey, undefined);
+        assert.equal(body.cloudName, undefined);
+      }
+    }
+
+    // Complete test-only configuration succeeds and returns configured values (never hardcoded fallbacks)
+    const okRes = await worker.fetch(
+      new Request("http://localhost/api/v1/generateCloudinarySignature", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uploadType: "profile" }),
+      }),
+      baseValidEnv
+    );
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.success, true);
+    assert.equal(okData.apiKey, "test_cloudinary_cfg_key");
+    assert.equal(okData.cloudName, "test_cloudinary_cfg_cloud");
+    assert.notEqual(okData.apiKey, "837492817465912");
+    assert.notEqual(okData.cloudName, "onhc4lut");
+    assert.ok(okData.signature);
   });
 });
 
